@@ -26,6 +26,7 @@ function on(target, event, handler) {
 }
 async function api(path, options = {}) {
   const method = options.method || 'GET';
+  if (method !== 'GET' && !state.status.csrf) await initialStatus;
   const response = await fetch(path, { ...options, credentials: 'same-origin', headers: { ...(method !== 'GET' ? { 'Content-Type': 'application/json', 'X-CSRF-Token': state.status.csrf } : {}), ...options.headers } });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
@@ -111,6 +112,7 @@ async function connectRelay() {
   $('#settings-dialog').close();
 }
 async function openDemo() {
+  if (!state.status.csrf) await initialStatus;
   if (['gmail', 'imap'].includes(state.status.provider)) { toast('Disconnect your Gmail account before opening the isolated demo.'); return; }
   await api('/api/demo', { method: 'POST', body: '{}' });
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
@@ -530,8 +532,9 @@ on(document, 'keydown', event => {
 });
 on(window, 'beforeunload', event => { if (state.composeBusy) { event.preventDefault(); event.returnValue = ''; } });
 
+const initialStatus = refreshStatus();
 async function initialize() {
-  renderLists(); await refreshStatus();
+  renderLists(); await initialStatus;
   const error = new URLSearchParams(window.location.search).get('auth_error');
   if (error) {
     const messages = { setup_required: 'Add your Google OAuth credentials to .env and restart the server.', invalid_state: 'Login expired or came from another browser session. Try connecting again.', denied: 'Google sign-in was cancelled.', missing_code: 'Google did not return an authorization code.', exchange_failed: 'Gmail connection failed. Check your client credentials, Gmail API, redirect URI, and granted permissions.' };
