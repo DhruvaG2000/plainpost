@@ -21,6 +21,22 @@ Use `npm start`, `npm run dev`, and `npm test` to serve, develop, and test. The 
 
 [Windows Chrome verification](docs/chrome-qa.md) records the tested WSL access, live lore import, demo mailbox flows, responsive layout, screenshots and remaining Gmail setup requirements.
 
+## Unlock private mail
+
+Demo and public lore work immediately. Gmail, live b4 relay, and local patch paths require a Plainpost password. Set it in a terminal on the Plainpost host as the user running the app:
+
+```sh
+npm run password:set
+```
+
+Use at least 16 characters and a distinct password. The prompt hides what you type. Set `DATA_DIR` to the same value as the running service if it uses a custom data directory. For the Linux startup scripts and the default systemd service, run:
+
+```sh
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/plainpost" npm run password:set
+```
+
+Restart Plainpost, open its localhost URL, and choose **Unlock private mail**. The **Lock** button and server restarts revoke the browser's private access. Unlock grants expire after eight hours. Use the same command and restart to change the password.
+
 ## Run from Ubuntu WSL
 
 Clone Plainpost into your WSL home directory and run these commands in Ubuntu:
@@ -49,7 +65,7 @@ sh scripts/start-linux.sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4819:127.0.0.1:4819 user@board-address
 ```
 
-Visit **http://localhost:4819** on the laptop. Put Gmail settings in the board user's home directory; the board connects to Gmail directly. [The headless deployment guide](docs/headless.md) covers Node installation, persistent storage, Gmail configuration, a systemd user service that starts at boot, logs, and port conflicts. No physical board was available to test; Linux startup is verified in WSL and native ARM64 checks are included in CI.
+Visit **http://localhost:4819** on the laptop. For the Beagle deployment that already proxies the public index to port 4820, private mail is on loopback port 4822. Forward 4822 for that deployment. Put Gmail settings in the board user's home directory; the board connects to Gmail directly. [The headless deployment guide](docs/headless.md) covers Node installation, persistent storage, Gmail configuration, a systemd user service that starts at boot, logs, and port conflicts. No physical board was available to test; Linux startup is verified in WSL and native ARM64 checks are included in CI.
 
 ## Fetch a lore thread
 
@@ -177,15 +193,17 @@ Shortcuts work outside text inputs and dialogs. Press `?` for the in-app referen
 
 ## Local data and delivery behavior
 
-`.env` and `data/` are excluded from Git. OAuth tokens and sessions are encrypted with AES-256-GCM in the data directory's `vault.json`. The random key is stored alongside them in `key`; encryption does not protect against someone who can read both files. Unix files use private permissions; protect the project and data directory with your Windows account's filesystem permissions on Windows. The WSL startup script stores the vault in Linux's per-user data directory. This app does not use an OS keychain or a passphrase.
+`.env` and `data/` are excluded from Git. On Unix, run `chmod 600 .env` when you create that file. Plainpost checks ownership and permissions at startup. If an existing data directory fails that check, give it mode 700 and its `key` and `vault.json` files mode 600 as the Plainpost service user. OAuth tokens and sessions are encrypted with AES-256-GCM in the data directory's `vault.json`. The random key is stored alongside them in `key`; encryption does not protect against someone who can read both files. Unix files use private permissions; protect the project and data directory with your Windows account's filesystem permissions on Windows. The WSL startup script stores the vault in Linux's per-user data directory. This app does not use an OS keychain or a passphrase.
 
-The browser receives an HttpOnly, SameSite session cookie, never OAuth tokens. Login sessions last seven days. Writes require same-origin CSRF protection; the UI uses a restrictive CSP and escapes message text. No remote images, message HTML, analytics, or remote frontend assets load. Draft text is temporarily retained in the tab's session storage, scoped to the account; list preferences use local storage. Close the tab to clear tab-local draft storage on a shared computer.
+Plainpost stores a salted scrypt verifier in the owner-only data directory. The browser receives an HttpOnly, SameSite session cookie, while OAuth tokens and Gmail settings stay on the host. Password checks are rate-limited. Writes require same-origin CSRF protection; the UI uses a restrictive CSP and escapes message text. No remote images, message HTML, analytics, or remote frontend assets load. Draft text is temporarily retained in the tab's session storage, scoped to the account; list preferences use local storage. Close the tab to clear tab-local draft storage on a shared computer.
 
 **Disconnect** removes local account sessions and OAuth tokens. IMAP credentials remain in your home config; revoke the app password in Google Account to disable access. For OAuth, remove the app from Google's third-party connections. `DATA_DIR` can relocate the session vault; keep its key and encrypted file together when backing it up.
 
 Send attempts with the same key are deduplicated for 24 hours within the running server. Google mutations are never automatically retried after an uncertain failure. If sending reports an error, inspect Sent mail before making another attempt, especially after restarting the server. This is not an exactly-once delivery guarantee across crashes.
 
-Gmail and lore access need an internet connection. There is no offline mailbox synchronization. This server is designed for one person's trusted local computer and deliberately refuses public bind addresses.
+Gmail and lore access need an internet connection. There is no offline mailbox synchronization. The private listener binds to loopback. Use an SSH tunnel for private access on a board. Use a trusted browser and OS account. The app password file and token vault key remain readable by that service account and by administrators.
+
+To publish public lore and the demo mailbox, set `PLAINPOST_DEMO_ORIGIN` and `PLAINPOST_DEMO_PORT` to configure a second loopback listener. Reverse proxy that port only, keeping the incoming Host and Origin aligned with the configured demo origin. A proxy that explicitly normalizes both headers can use that normalized origin. The demo listener uses in-memory sessions and has no mailbox, relay, or host patch-file access.
 
 ## Tests and source
 
