@@ -43,19 +43,47 @@ function relativeDate(value) {
 }
 function modal(id) { if (!$(id).open) $(id).showModal(); }
 function usingRelay() { return state.status.provider === 'b4'; }
-function requireConnection() { if (!state.status.connected) { modal('#settings-dialog'); return false; } return true; }
+function showMailSettings() {
+  const access = state.status.access;
+  if (access === 'unlocked') { modal('#settings-dialog'); return; }
+  $('#access-message').textContent = {
+    setup: 'On the Plainpost host, run npm run password:set with the service’s DATA_DIR, then restart Plainpost.',
+    'demo-only': 'This site offers public lore and the demo mailbox. Open the private localhost instance for Gmail or live b4 relay.',
+    locked: 'Enter the password set on the Plainpost host. This password is separate from your Gmail credentials.'
+  }[access] || '';
+  $('#unlock-form').hidden = access !== 'locked';
+  $('#access-demo').hidden = state.status.provider === 'demo';
+  $('#access-error').textContent = '';
+  $('#access-password').value = '';
+  modal('#access-dialog');
+  if (access === 'locked') $('#access-password').focus();
+}
+function requireConnection() {
+  if (!state.status.connected) { showMailSettings(); return false; }
+  return true;
+}
 
 async function refreshStatus() {
   state.status = await api('/api/status');
   const demo = state.status.provider === 'demo';
   const relay = usingRelay();
+  const unlocked = state.status.access === 'unlocked';
+  const publicDemo = state.status.access === 'demo-only';
   for (const id of ['#folders', '#search-form', '#compose-bcc-field', '#save-draft']) $(id).hidden = relay;
   renderLists();
   $('#mailbox-index').hidden = relay || state.thread?.source === 'lore';
   $('#compose-bcc').disabled = relay;
   $('#b4-connect').disabled = !state.status.b4Relay || relay;
   $('#b4-setup').hidden = state.status.b4Relay;
-  $('#welcome-connect')?.replaceChildren(state.status.b4Relay ? 'Connect' : 'Connect Gmail');
+  for (const id of ['#connect-button', '#demo-connect']) $(id).hidden = publicDemo;
+  $('#lock-button').hidden = !unlocked;
+  const connectLabel = unlocked ? 'Connect mail' : 'Unlock private mail';
+  const welcomeConnect = $('#welcome-connect');
+  if (welcomeConnect) {
+    welcomeConnect.hidden = publicDemo;
+    welcomeConnect.textContent = connectLabel;
+  }
+  $('#demo-connect').textContent = connectLabel;
   if (relay && state.thread?.source !== 'lore') {
     $('#view-title').firstChild.textContent = 'b4 relay ';
     $('#thread-count').textContent = '';
@@ -68,9 +96,9 @@ async function refreshStatus() {
   $('#demo-banner').hidden = !demo;
   $('#compose-button').disabled = !state.status.connected;
   $('#disconnect-button').hidden = !state.status.connected;
-  $('#connect-button').textContent = ['gmail', 'imap'].includes(state.status.provider) ? 'Gmail connected ✓' : relay ? 'b4 relay connected' : state.status.b4Relay ? 'Connect' : demo ? 'Demo · Connect Gmail' : 'Connect Gmail';
+  $('#connect-button').textContent = ['gmail', 'imap'].includes(state.status.provider) ? 'Gmail connected ✓' : relay ? 'b4 relay connected' : connectLabel;
   $('#account-name').textContent = demo ? 'Demo mailbox' : relay ? 'b4 relay' : state.status.connected ? 'Gmail connected' : 'Local mailbox';
-  $('#account-email').textContent = state.status.email || (state.status.b4Relay ? 'b4 relay available' : state.status.mail.configured ? 'Home configuration ready' : 'Gmail setup required');
+  $('#account-email').textContent = state.status.email || (state.status.b4Relay ? 'b4 relay available' : state.status.mail.configured ? 'Home configuration ready' : unlocked ? 'Gmail setup required' : publicDemo ? 'Public lore and demo' : 'Private mail locked');
   $('#avatar').textContent = state.status.connected ? state.status.email[0].toUpperCase() : '@';
   $('#redirect-uri').textContent = `${state.status.appUrl}/auth/callback`;
   $('#mail-config-path').textContent = state.status.mail.path;
@@ -79,10 +107,11 @@ async function refreshStatus() {
   $('#oauth-connect').disabled = !state.status.configured;
   $('#settings-demo').hidden = demo;
   $('#connection-description').textContent = relay ? 'Sending via b4 relay as ' + state.status.email + '.' : state.status.connected && !demo ? `Connected as ${state.status.email} via ${state.status.provider === 'imap' ? 'IMAP + SMTP' : 'OAuth'}.` : 'Connect like Mutt: Gmail IMAP for reading, SMTP for sending, and a private app password in your home directory. No Google Cloud project is needed.';
-  statusText(demo ? 'Demo ready · no external mail' : relay ? 'b4 relay · ready to compose' : state.status.connected ? 'Gmail connected · ready' : state.status.b4Relay ? 'b4 relay available · public lore available' : state.status.mail.configured ? 'Ready to connect using home config' : 'Gmail setup required · public lore available');
+  statusText(demo ? 'Demo ready · no external mail' : relay ? 'b4 relay · ready to compose' : state.status.connected ? 'Gmail connected · ready' : state.status.b4Relay ? 'b4 relay available · public lore available' : state.status.mail.configured ? 'Ready to connect using home config' : unlocked ? 'Gmail setup required · public lore available' : publicDemo ? 'Public lore and demo available' : 'Private mail locked · public lore available');
 }
 async function connect(reload = false) {
   await refreshStatus();
+  if (state.status.access !== 'unlocked') { showMailSettings(); return; }
   if (!reload && (state.status.b4Relay || (state.status.connected && state.status.provider !== 'demo'))) { modal('#settings-dialog'); return; }
   if (!state.status.mail.configured) { modal('#settings-dialog'); return; }
   const button = $('#settings-connect'); button.disabled = true;
@@ -305,10 +334,11 @@ const patchSeries = mountPatchSeries({
   api, styledBody, escape,
   viewDemoSent: () => $('[data-folder="sent"]').click()
 });
-on('#patch-series-button', 'click', () => {
+on('#patch-series-button', 'click', async () => {
+  await initialStatus;
   const demo = state.status.provider === 'demo';
   if (demo || usingRelay()) patchSeries.open(demo);
-  else modal('#settings-dialog');
+  else showMailSettings();
 });
 
 const composeEditor = mountComposer($('#compose-body'), {
@@ -419,9 +449,42 @@ on('#b4-connect', 'click', connectRelay);
 on('#b4-setup-info', 'click', () => modal('#b4-setup-dialog'));
 on('#settings-connect', 'click', () => connect(true));
 on('#oauth-connect', 'click', () => window.location.assign('/auth/start'));
-for (const id of ['#demo-button', '#settings-demo']) on(id, 'click', openDemo);
+for (const id of ['#demo-button', '#settings-demo', '#access-demo']) on(id, 'click', openDemo);
 for (const id of ['#help-button', '#footer-help']) on(id, 'click', () => modal('#help-dialog'));
-on('#settings-button', 'click', async () => { await refreshStatus(); modal('#settings-dialog'); });
+on('#settings-button', 'click', async () => { await refreshStatus(); showMailSettings(); });
+on('#access-dialog', 'close', () => { $('#access-password').value = ''; });
+on('#unlock-form', 'submit', async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button');
+  const password = $('#access-password').value;
+  $('#access-password').value = '';
+  $('#access-error').textContent = '';
+  button.disabled = true;
+  try {
+    await api('/api/unlock', { method: 'POST', body: JSON.stringify({ password }) });
+    await refreshStatus();
+    if (state.thread?.source !== 'lore') {
+      ++state.listVersion;
+      ++state.threadVersion;
+      state.threads = [];
+      state.thread = null;
+      state.selectedId = null;
+      state.loading = false;
+      history.replaceState(null, '', '/');
+    }
+    $('#access-dialog').close();
+    if (!state.status.connected) showMailSettings();
+    else if (!usingRelay() && state.thread?.source !== 'lore') await loadMailbox();
+  } catch (error) {
+    $('#access-error').textContent = error.message;
+    $('#access-password').focus();
+  } finally { button.disabled = false; }
+});
+on('#lock-button', 'click', async () => {
+  await api('/api/lock', { method: 'POST', body: '{}' });
+  sessionStorage.removeItem(draftStorageKey());
+  window.location.replace('/');
+});
 on('#disconnect-button', 'click', async () => {
   if (state.composeBusy) return;
   await api('/api/logout', { method: 'POST', body: '{}' }); sessionStorage.removeItem(draftStorageKey()); window.location.reload();
@@ -538,7 +601,7 @@ async function initialize() {
   const error = new URLSearchParams(window.location.search).get('auth_error');
   if (error) {
     const messages = { setup_required: 'Add your Google OAuth credentials to .env and restart the server.', invalid_state: 'Login expired or came from another browser session. Try connecting again.', denied: 'Google sign-in was cancelled.', missing_code: 'Google did not return an authorization code.', exchange_failed: 'Gmail connection failed. Check your client credentials, Gmail API, redirect URI, and granted permissions.' };
-    toast(messages[error] || 'Gmail sign-in failed.', true); modal('#settings-dialog'); history.replaceState(null, '', '/');
+    toast(messages[error] || 'Gmail sign-in failed.', true); showMailSettings(); history.replaceState(null, '', '/');
   }
   const lore = new URLSearchParams(location.search).get('lore');
   if (lore) await importLore(lore, true);

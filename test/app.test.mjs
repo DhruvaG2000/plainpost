@@ -1,21 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { gzipSync } from 'node:zlib';
+import { loadPasswordVerifier, makePasswordVerifier, storePasswordVerifier } from '../server/access.mjs';
 import { Vault } from '../server/vault.mjs';
 import { createApp } from '../server/app.mjs';
 import { Gmail, GMAIL_SCOPE } from '../server/gmail.mjs';
 import { toMbox } from '../server/mail.mjs';
 import { loadB4RelayConfig } from '../server/b4-relay.mjs';
 
+const password = 'a test password specific to plainpost';
+const passwordVerifier = await makePasswordVerifier(password);
+
 async function fixture(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'plainpost-test-'));
   const vault = await new Vault(dir).init();
-  const config = { appUrl: '', clientId: '', clientSecret: '', ...options.config };
+  const config = { appUrl: '', clientId: '', clientSecret: '', passwordVerifier, ...options.config };
   const server = await createApp(config, vault, { mailConfigLoader: async () => ({ configured: false, path: '/test/home/mail.conf' }), ...options });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   config.appUrl = `http://127.0.0.1:${server.address().port}`;
@@ -32,7 +36,12 @@ async function fixture(t, options = {}) {
   }
   async function status() { const data = await (await request('/api/status')).json(); csrf = data.csrf; return data; }
   async function demo() { await status(); const response = await request('/api/demo', { method: 'POST', body: {} }); assert.equal(response.status, 200); await status(); }
-  return { dir, vault, config, request, status, demo };
+  async function unlock() {
+    await status();
+    assert.equal((await request('/api/unlock', { method: 'POST', body: { password } })).status, 200);
+    return status();
+  }
+  return { dir, vault, config, request, status, demo, unlock, get cookie() { return cookie; } };
 }
 
 test('static app loads with strict CSP, no secrets or directory traversal exposed', async t => {
@@ -45,6 +54,9 @@ test('static app loads with strict CSP, no secrets or directory traversal expose
   const status = await f.status();
   assert.equal(status.configured, false);
   assert.equal(status.b4Relay, false);
+  assert.equal(status.access, 'locked');
+  assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 403);
+  await f.unlock();
   assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 400);
   assert.match((await f.request('/auth/start', { redirect: 'manual' })).headers.get('location'), /setup_required/);
 });
@@ -57,7 +69,7 @@ test('home IMAP connection protects secrets, verifies login, tracks replacement 
     async saveDraft(raw, thread, id) { assert.match(raw, /From: "Kernel Hacker" <kernel@gmail.com>/); assert.equal(id, 'old-draft'); return { id: 'new-draft' }; },
     async sendDraft(id) { assert.equal(id, 'new-draft'); sent++; return { ok: true }; }
   }) });
-  const status = await f.status(); assert.equal(status.mail.configured, true); assert.doesNotMatch(JSON.stringify(status), /secret-password|auth/);
+  const status = await f.unlock(); assert.equal(status.mail.configured, true); assert.doesNotMatch(JSON.stringify(status), /secret-password|auth/);
   assert.equal((await f.request('/api/connect/imap', { method: 'POST', body: {}, headers: { 'X-CSRF-Token': '' } })).status, 403);
   assert.equal(verified, 0);
   assert.equal((await f.request('/api/connect/imap', { method: 'POST', body: {} })).status, 200);
@@ -103,7 +115,7 @@ test('b4 relay signs and submits reviewed plain mail without a Gmail connection'
   b4Relay.patatt = join(f.dir, 'patatt');
   await writeFile(b4Relay.patatt, "#!/bin/sh\n[ \"$1\" = sign ] || exit 1\nprintf 'X-Developer-Signature: test\\n'\ncat\n", { mode: 0o700 });
   const post = (path, body, headers) => f.request(path, { method: 'POST', body, headers });
-  const status = await f.status();
+  const status = await f.unlock();
   assert.equal(status.b4Relay, true);
   assert.equal(status.configured, false);
   assert.equal(status.connected, false);
@@ -166,6 +178,79 @@ test('writes reject missing CSRF, foreign origin, cross-site requests and DNS re
   assert.equal(hostStatus, 403);
   assert.equal((await f.request('/api/status', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
 });
+test('password gates configured mail, rotates cookies, and revokes private access on lock', async t => {
+  let reads = 0, connections = 0;
+  const email = 'private@gmail.com';
+  const f = await fixture(t, {
+    config: { clientId: 'client', clientSecret: 'secret', b4Relay: { email } },
+    mailConfigLoader: async () => { reads++; return { configured: true, email, from: email, path: '/private/config' }; },
+    imapFactory: () => ({ async verify() { connections++; }, async list() { return { threads: [] }; } })
+  });
+  const write = (path, body, headers) => f.request(path, { method: 'POST', body, headers });
+  const status = await f.status();
+  const anonymousCookie = f.cookie;
+  assert.equal(status.access, 'locked');
+  assert.equal(status.configured, false);
+  assert.equal(status.b4Relay, false);
+  assert.doesNotMatch(JSON.stringify(status), /private/);
+  assert.equal(reads, 0);
+  assert.equal((await write('/api/unlock', { password }, { Origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await write('/api/unlock', { password: 'wrong' })).status, 401);
+  for (const path of ['/api/connect/imap', '/api/connect/b4']) assert.equal((await write(path, {})).status, 403);
+  for (const path of ['/api/send', '/api/drafts', '/api/patch-series/load']) assert.equal((await write(path, {})).status, 401);
+  assert.equal((await f.request('/auth/start', { redirect: 'manual' })).status, 403);
+  assert.equal(connections, 0);
+  assert.equal((await f.unlock()).access, 'unlocked');
+  assert.notEqual(f.cookie, anonymousCookie);
+  assert.equal((await write('/api/connect/imap', {})).status, 200);
+  assert.equal(connections, 1);
+  assert.equal((await f.status()).email, email);
+  assert.equal((await f.request('/api/threads')).status, 200);
+  assert.equal((await f.request('/api/threads', { headers: { Cookie: anonymousCookie } })).status, 401);
+  const connectedCookie = f.cookie;
+  assert.equal((await write('/api/lock', {})).status, 200);
+  assert.notEqual(f.cookie, connectedCookie);
+  assert.equal((await f.status()).access, 'locked');
+  assert.equal((await f.request('/api/threads', { headers: { Cookie: connectedCookie } })).status, 401);
+  assert.equal((await f.unlock()).email, email);
+  assert.equal((await f.request('/api/threads')).status, 200);
+  assert.equal(connections, 1);
+});
+
+test('unconfigured and demo-only listeners cannot unlock or read private settings', async t => {
+  for (const [access, config] of [['setup', { passwordVerifier: null }], ['demo-only', { demoOnly: true }]]) {
+    const f = await fixture(t, { config: { ...config, b4Relay: { email: 'private@example.org' } },
+      mailConfigLoader: () => assert.fail('Public or locked access loaded private settings.') });
+    assert.equal((await f.status()).access, access);
+    assert.equal((await f.request('/api/unlock', { method: 'POST', body: { password } })).status, 403);
+    await f.demo();
+    assert.equal((await f.status()).access, access);
+    assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 403);
+    assert.equal((await f.request('/api/threads')).status, 200);
+    if (config.demoOnly) assert.match(f.cookie, /^plainpost_demo=/);
+  }
+});
+
+test('password guessing is throttled even when the browser rotates its session', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 5; i++) {
+    await f.status();
+    assert.equal((await f.request('/api/unlock', { method: 'POST', body: { password: 'wrong' } })).status, 401);
+  }
+  await f.demo();
+  assert.equal((await f.request('/api/unlock', { method: 'POST', body: { password } })).status, 429);
+});
+
+test('password verifier and vault require owner-only permissions', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  await storePasswordVerifier(f.dir, passwordVerifier);
+  assert.equal(await loadPasswordVerifier(f.dir), passwordVerifier);
+  await chmod(join(f.dir, 'access-password'), 0o644);
+  await assert.rejects(loadPasswordVerifier(f.dir), /private file/);
+  await chmod(join(f.dir, 'key'), 0o644);
+  await assert.rejects(new Vault(f.dir).init(), /private file/);
+});
+
 test('anonymous lore imports require CSRF; raw and mbox downloads are session scoped and bounded', async t => {
   const raw = Buffer.from('From: Author <author@example.org>\nTo: list@kernel.org\nSubject: [PATCH] archive only\nMessage-ID: <root@example.org>\nContent-Type: text/plain; charset=UTF-8\n\n+\tpreserve tabs  \n');
   let calls = 0;
@@ -294,7 +379,7 @@ test('OAuth uses state and PKCE, validates scopes, stores tokens encrypted, and 
     if (String(url).endsWith('/profile')) return Response.json({ emailAddress: 'developer@gmail.com' });
     throw new Error('Unexpected Google API request');
   };
-  const f = await fixture(t, { config: { clientId: 'client', clientSecret: 'secret' }, fetcher }); await f.status();
+  const f = await fixture(t, { config: { clientId: 'client', clientSecret: 'secret' }, fetcher }); await f.unlock();
   const response = await f.request('/auth/start', { redirect: 'manual' }); const auth = new URL(response.headers.get('location'));
   assert.equal(auth.hostname, 'accounts.google.com'); assert.equal(auth.searchParams.get('code_challenge_method'), 'S256'); assert.equal(auth.searchParams.get('access_type'), 'offline');
   const state = auth.searchParams.get('state'); assert.ok(state.length > 32);
@@ -308,7 +393,7 @@ test('OAuth uses state and PKCE, validates scopes, stores tokens encrypted, and 
   await f.request('/api/logout', { method: 'POST', body: {} }); assert.equal(Object.keys(f.vault.data.accounts).length, 0);
 });
 test('OAuth with a different browser session cannot complete the flow', async t => {
-  const f = await fixture(t, { config: { clientId: 'client', clientSecret: 'secret' } }); await f.status();
+  const f = await fixture(t, { config: { clientId: 'client', clientSecret: 'secret' } }); await f.unlock();
   const auth = new URL((await f.request('/auth/start', { redirect: 'manual' })).headers.get('location'));
   const response = await f.request(`/auth/callback?state=${auth.searchParams.get('state')}&code=test`, { redirect: 'manual', headers: { Cookie: 'plainpost_session=wrong-session' } });
   assert.match(response.headers.get('location'), /invalid_state/);
@@ -368,6 +453,7 @@ test('b4 patch series previews all messages and signs the reviewed snapshot in o
   const post = (route, body) => f.request('/api/patch-series/' + route, { method: 'POST', body });
   await f.status();
   assert.equal((await post('load', { path: f.dir })).status, 401);
+  await f.unlock();
   assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 200);
   await f.status();
   assert.equal((await post('load', { path: coverFile })).status, 400);

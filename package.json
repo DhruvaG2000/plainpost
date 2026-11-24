@@ -11,6 +11,7 @@
     "start": "node server/index.mjs",
     "dev": "node --watch server/index.mjs",
     "config:init": "node scripts/init-mail.mjs",
+    "password:set": "node scripts/set-password.mjs",
     "test": "node --test",
     "test:smoke": "node scripts/smoke.mjs",
     "check:lore": "node scripts/check-lore.mjs"

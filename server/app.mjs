@@ -12,6 +12,7 @@ import { loadMailConfig, publicMailConfig } from './mail-config.mjs';
 import { ImapMailbox } from './imap.mjs';
 import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES } from './patch-series.mjs';
 import { sendViaB4Relay } from './b4-relay.mjs';
+import { checkPassword } from './access.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -43,15 +44,35 @@ const safeId = value => { if (!/^[a-zA-Z0-9_-]{1,256}$/.test(value || '')) throw
 
 export async function createApp(config, vault, { fetcher = fetch, mailConfigLoader = loadMailConfig, imapFactory = settings => new ImapMailbox(settings) } = {}) {
   const flows = new Map(), demoMailboxes = new Map(), sends = new Map();
-  const archives = new Map(), patchDrafts = new Map();
-  for (const [id, session] of Object.entries(vault.data.sessions)) if (session.expiresAt < Date.now() || !['gmail', 'imap', 'b4'].includes(session.provider)) delete vault.data.sessions[id];
+  const archives = new Map(), patchDrafts = new Map(), unlocks = new Map();
+  const cookieName = config.demoOnly ? 'plainpost_demo' : 'plainpost_session';
+  const privateProviders = new Set(['gmail', 'imap', 'b4']);
+  let checkingPassword = false, failedPasswords = 0, retryAfter = 0;
+  for (const [id, session] of Object.entries(vault.data.sessions)) if (session.expiresAt < Date.now() || !privateProviders.has(session.provider)) delete vault.data.sessions[id];
 
-  function setCookie(res, token) { res.setHeader('Set-Cookie', `plainpost_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`); }
-  async function newSession(res, oldId, provider = 'anonymous', email = '') {
-    if (oldId) { delete vault.data.sessions[oldId]; demoMailboxes.delete(oldId); patchDrafts.delete(oldId); }
+  function isUnlocked(id, session) {
+    return !config.demoOnly && !!session && vault.data.sessions[id] === session && unlocks.get(id) > Date.now();
+  }
+  function discardSession(id) {
+    delete vault.data.sessions[id];
+    demoMailboxes.delete(id);
+    patchDrafts.delete(id);
+    unlocks.delete(id);
+  }
+  function setCookie(res, token) { res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${config.appUrl.startsWith('https:') ? '; Secure' : ''}`); }
+  async function newSession(res, oldId, provider = 'anonymous', email = '', unlockedUntil = unlocks.get(oldId)) {
+    if (oldId) discardSession(oldId);
+    if (config.demoOnly) {
+      for (const [id, session] of Object.entries(vault.data.sessions)) {
+        if (session.expiresAt <= Date.now()) discardSession(id);
+      }
+      const ids = Object.keys(vault.data.sessions);
+      if (ids.length >= 64) discardSession(ids[0]);
+    }
     const token = random(), id = hash(token);
     vault.data.sessions[id] = { provider, email, csrf: random(), expiresAt: Date.now() + 7 * 86400000 };
     if (provider === 'demo') demoMailboxes.set(id, new DemoMailbox());
+    if (unlockedUntil > Date.now()) unlocks.set(id, unlockedUntil);
     await vault.save(); setCookie(res, token); return { id, session: vault.data.sessions[id] };
   }
   function transferArchives(oldId, id) {
@@ -73,6 +94,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
   }
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -81,31 +103,71 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
       const origin = new URL(config.appUrl);
       if (req.headers.host !== origin.host) throw new AppError(`Open the app at ${config.appUrl}.`, 403);
       const url = new URL(req.url, origin), path = url.pathname;
-      let sessionId = hash(cookies(req).plainpost_session || ''), session = vault.data.sessions[sessionId];
-      if (session?.expiresAt < Date.now()) { delete vault.data.sessions[sessionId]; session = undefined; }
+      let sessionId = hash(cookies(req)[cookieName] || ''), session = vault.data.sessions[sessionId];
+      if (session?.expiresAt < Date.now()) { discardSession(sessionId); session = undefined; }
+      for (const [id, expires] of unlocks) if (expires <= Date.now()) unlocks.delete(id);
+      const unlocked = isUnlocked(sessionId, session);
       if (path.startsWith('/api/') && req.headers['sec-fetch-site'] === 'cross-site') throw new AppError('Cross-site requests are blocked.', 403);
       if (req.method !== 'GET') {
         if (req.headers.origin !== origin.origin || !equal(req.headers['x-csrf-token'], session?.csrf)) throw new AppError('Session check failed. Refresh the page and try again.', 403);
       }
       if (path === '/api/status' && req.method === 'GET') {
         if (!session) ({ id: sessionId, session } = await newSession(res));
+        if (!unlocked) {
+          const demo = session.provider === 'demo';
+          const access = config.demoOnly ? 'demo-only' : config.passwordVerifier ? 'locked' : 'setup';
+          return json(res, { access, connected: demo, provider: demo ? 'demo' : 'anonymous', email: demo ? session.email : '', from: demo ? session.email : '', csrf: session.csrf, configured: false, mail: publicMailConfig({ configured: false, path: '' }), b4Relay: false, appUrl: config.appUrl });
+        }
         const mail = await mailConfigLoader();
         let active = true;
         if (session.provider === 'imap') active = mail.configured && mail.email === session.email;
         if (session.provider === 'b4') active = config.b4Relay?.email === session.email;
         const from = session.provider === 'b4' ? config.b4Relay?.from : session.provider === 'imap' ? mail.from : session.email;
-        return json(res, { connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, appUrl: config.appUrl });
+        return json(res, { access: 'unlocked', connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, appUrl: config.appUrl });
+      }
+      if (path === '/api/unlock' && req.method === 'POST') {
+        if (config.demoOnly || !config.passwordVerifier) throw new AppError('Password access is unavailable on this listener.', 403);
+        const { password } = await body(req, 4096);
+        if (checkingPassword || retryAfter > Date.now()) throw new AppError('Wait before trying another password.', 429);
+        checkingPassword = true;
+        try {
+          if (!await checkPassword(password, config.passwordVerifier)) {
+            failedPasswords++;
+            if (failedPasswords >= 5) retryAfter = Date.now() + Math.min(300, 30 * (failedPasswords - 4)) * 1000;
+            throw new AppError('Incorrect Plainpost password.', 401);
+          }
+          if (vault.data.sessions[sessionId] !== session) throw new AppError('Session changed. Refresh Plainpost and try again.', 409);
+          failedPasswords = 0;
+          retryAfter = 0;
+          const restore = privateProviders.has(session.provider);
+          const result = await newSession(res, sessionId, restore ? session.provider : 'anonymous', restore ? session.email : '', Date.now() + 8 * 3600000);
+          transferArchives(sessionId, result.id);
+          return json(res, { ok: true });
+        } finally { checkingPassword = false; }
+      }
+      if (path === '/api/lock' && req.method === 'POST') {
+        await body(req);
+        if (vault.data.sessions[sessionId] !== session) throw new AppError('Session changed. Refresh Plainpost and try again.', 409);
+        const keepAccount = privateProviders.has(session.provider);
+        await newSession(res, sessionId, keepAccount ? session.provider : 'anonymous', keepAccount ? session.email : '', 0);
+        return json(res, { ok: true });
+      }
+      if (!unlocked && path === '/auth/callback') return redirect(res, '/?auth_error=invalid_state');
+      if (!unlocked && (path.startsWith('/api/connect/') || path.startsWith('/auth/'))) {
+        throw new AppError('Unlock Plainpost to use a private mail connection.', 403);
       }
       if (path === '/api/connect/imap' && req.method === 'POST') {
         await body(req);
         const mail = await mailConfigLoader();
         if (!mail.configured) throw new AppError(mail.error || 'Configure Gmail in your home directory first.');
         await imapFactory(mail).verify();
+        if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
         await newSession(res, sessionId, 'imap', mail.email);
         return json(res, { ok: true });
       }
       if (path === '/api/connect/b4' && req.method === 'POST') {
         await body(req);
+        if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
         if (!config.b4Relay) throw new AppError('Configure the b4 relay on the Plainpost server first.');
         const result = await newSession(res, sessionId, 'b4', config.b4Relay.email);
         transferArchives(sessionId, result.id);
@@ -133,15 +195,17 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
       }
       if (path === '/api/demo' && req.method === 'POST') {
         await body(req);
+        if (vault.data.sessions[sessionId] !== session) throw new AppError('Session changed. Refresh Plainpost and try again.', 409);
         const result = await newSession(res, sessionId, 'demo', 'you@example.org');
         transferArchives(sessionId, result.id);
         return json(res, { ok: true, csrf: result.session.csrf });
       }
       if (path === '/api/logout' && req.method === 'POST') {
         await body(req);
-        if (['gmail', 'imap'].includes(session.provider)) {
+        if (vault.data.sessions[sessionId] !== session) throw new AppError('Session changed. Refresh Plainpost and try again.', 409);
+        if (isUnlocked(sessionId, session) && ['gmail', 'imap'].includes(session.provider)) {
           if (session.provider === 'gmail') delete vault.data.accounts[session.email];
-          for (const [id, s] of Object.entries(vault.data.sessions)) if (s.email === session.email) delete vault.data.sessions[id];
+          for (const [id, s] of Object.entries(vault.data.sessions)) if (s.email === session.email && id !== sessionId) discardSession(id);
         }
         await newSession(res, sessionId); return json(res, { ok: true });
       }
@@ -167,6 +231,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           const token = await exchangeToken(config, { code, grant_type: 'authorization_code', redirect_uri: `${origin.origin}/auth/callback`, code_verifier: flow.verifier }, fetcher);
           if (!token.access_token || !(token.scope || '').split(' ').includes(GMAIL_SCOPE)) throw new AppError('The required Gmail permission was not granted.', 401);
           const profile = await googleRequest('https://gmail.googleapis.com/gmail/v1/users/me/profile', { headers: { Authorization: `Bearer ${token.access_token}` } }, fetcher);
+          if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
           vault.data.accounts[profile.emailAddress] = { accessToken: token.access_token, refreshToken: token.refresh_token || vault.data.accounts[profile.emailAddress]?.refreshToken, expiresAt: Date.now() + token.expires_in * 1000 };
           await newSession(res, sessionId, 'gmail', profile.emailAddress);
           return redirect(res, '/');
@@ -175,10 +240,12 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
       if (path.startsWith('/api/')) {
         if (!session || session.provider === 'anonymous') throw new AppError('Connect Gmail or b4 relay, or open the demo mailbox.', 401);
         const demo = session.provider === 'demo';
+        if (!demo && !unlocked) throw new AppError('Unlock Plainpost to access private mail.', 401);
         const relay = session.provider === 'b4' ? config.b4Relay : null;
         let mailbox;
         if (session.provider === 'imap') {
           const mail = await mailConfigLoader();
+          if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
           if (!mail.configured || mail.email !== session.email) throw new AppError('Mail settings changed. Open settings and connect Gmail again.', 401);
           mailbox = imapFactory(mail);
         } else if (session.provider === 'b4') {
@@ -192,7 +259,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           if (path === '/api/patch-series/load') {
             const input = await body(req);
             const messages = demo ? demoPatchSeries : await loadPatchSeries(input.path);
-            if (vault.data.sessions[sessionId] !== session) throw new AppError('Your session changed. Reopen the patch composer.', 401);
+            if (vault.data.sessions[sessionId] !== session || (!demo && !isUnlocked(sessionId, session))) throw new AppError('Your session changed. Reopen the patch composer.', 401);
             if (patchDrafts.get(sessionId)?.sending) throw new AppError('Wait for the current submission.', 409);
             if (!patchDrafts.has(sessionId) && patchDrafts.size >= 8) throw new AppError('Too many patch drafts are open. Try again later.', 503);
             const id = random();
@@ -201,6 +268,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           }
           if (path === '/api/patch-series/preview') {
             const input = await body(req, MAX_SERIES_BYTES * 2 + 1024 * 1024);
+            if (!demo && !isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
             if (!draft || patchDrafts.get(sessionId) !== draft || input.id !== draft.id) {
               throw new AppError('The patch draft expired or changed. Load the files again.', 409);
             }
@@ -213,6 +281,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           }
           if (path === '/api/patch-series/send') {
             const input = await body(req);
+            if (!demo && !isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
             if (!draft || patchDrafts.get(sessionId) !== draft || !draft.preview || input.id !== draft.preview.id) {
               throw new AppError('Review the current series before sending.', 409);
             }
@@ -236,6 +305,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           if (!threadMatch[2] && req.method === 'GET') return json(res, await mailbox.thread(id));
           if (threadMatch[2] === 'modify' && req.method === 'POST') {
             const input = await body(req), allowed = ['UNREAD', 'STARRED', 'INBOX', 'TRASH'];
+            if (!demo && !isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
             for (const labels of [input.add || [], input.remove || []]) if (!Array.isArray(labels) || labels.some(l => !allowed.includes(l))) throw new AppError('Unsupported mailbox action.');
             return json(res, await mailbox.modify(id, input.add || [], input.remove || []));
           }
@@ -257,6 +327,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           if (session.provider === 'b4' && (input.bcc || input.draftId)) {
             throw new AppError('b4 relay supports To and Cc and drafts kept in this browser tab.');
           }
+          if (!demo && !isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
           const raw = buildRawMail(input, mailbox.from || session.email);
           const threadId = input.inReplyTo && input.threadId ? safeId(input.threadId) : undefined;
           if (path === '/api/drafts') return json(res, await mailbox.saveDraft(raw, threadId, input.draftId ? safeId(input.draftId) : undefined));
