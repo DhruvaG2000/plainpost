@@ -114,7 +114,13 @@ async function openDemo() {
   if (['gmail', 'imap'].includes(state.status.provider)) { toast('Disconnect your Gmail account before opening the isolated demo.'); return; }
   await api('/api/demo', { method: 'POST', body: '{}' });
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-  await refreshStatus(); state.folder = 'inbox'; state.list = null; state.query = ''; state.unread = false; $('#search').value = ''; await loadMailbox();
+  await refreshStatus();
+  state.folder = 'inbox';
+  state.list = null;
+  state.query = '';
+  state.unread = false;
+  $('#search').value = '';
+  if (state.thread?.source !== 'lore') await loadMailbox();
 }
 function renderLists() {
   $('#lists').innerHTML = lists.map((list, i) => {
@@ -293,9 +299,13 @@ function downloadText(name, text) {
   const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const patchSeries = mountPatchSeries({ api, styledBody, escape });
+const patchSeries = mountPatchSeries({
+  api, styledBody, escape,
+  viewDemoSent: () => $('[data-folder="sent"]').click()
+});
 on('#patch-series-button', 'click', () => {
-  if (usingRelay()) patchSeries.open();
+  const demo = state.status.provider === 'demo';
+  if (demo || usingRelay()) patchSeries.open(demo);
   else modal('#settings-dialog');
 });
 

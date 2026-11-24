@@ -34,7 +34,7 @@
     </div>
     <main class="main">
       <div class="mail-heading"><span id="view-eyebrow">MAILBOX</span> / <span id="breadcrumb-folder">inbox</span> <h1 id="view-title">Inbox <span id="thread-count"></span></h1><button id="refresh-button" aria-label="Refresh mailbox">refresh</button></div>
-      <div id="demo-banner" class="demo-banner" hidden>Demo mailbox: fictional messages; sending stays in the demo. <button id="demo-connect">Connect your Gmail</button></div>
+      <div id="demo-banner" class="demo-banner" hidden>You’re in the demo mailbox. Fetch a public lore thread above or practice sending patches. <button id="demo-connect">Connect your Gmail</button></div>
       <div class="mail-workspace" id="workspace">
         <details class="thread-pane" id="mailbox-index" open>
           <summary>Mailbox thread index</summary>
@@ -100,6 +100,10 @@
       <div class="series-path"><input id="series-path" required autocomplete="off" placeholder="/home/you/linux/outgoing"><button type="submit">Load patches</button></div>
       <p class="muted">For the kernel.org relay, load a directory exported by <code>b4 send -o DIR</code>.</p>
     </form>
+    <div id="series-demo-load" hidden>
+      <p class="muted">Practice with a cover letter and two sample patches. Sent messages stay in the demo mailbox.</p>
+      <button type="button" id="load-demo-series">Load sample series</button>
+    </div>
     <form id="series-edit" hidden>
       <fieldset>
         <legend>Add recipients to every message</legend>
@@ -122,7 +126,7 @@
   </dialog>
   <dialog id="series-preview-dialog" class="compose-dialog" aria-labelledby="series-preview-title">
     <div class="dialog-heading"><h2 id="series-preview-title">Review relay submission</h2><button type="button" id="close-series-preview" aria-label="Back to editing patches">×</button></div>
-    <p class="muted">Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.</p>
+    <p id="series-preview-note" class="muted">Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.</p>
     <div id="series-preview"></div>
     <p id="series-send-status" class="series-status" role="status"></p>
     <div class="dialog-actions"><button type="button" id="back-to-patches" autofocus>Keep editing</button><button type="button" id="confirm-series" class="primary-button">Send through b4 relay</button></div>

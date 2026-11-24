@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AppError, buildRawMail } from './mail.mjs';
+import { AppError, buildRawMail, decodeWords } from './mail.mjs';
 
 const patch = `The wakeup path can observe a stale CPU mask when a task migrates
 between the affinity check and the enqueue operation. Recheck the
@@ -27,6 +27,48 @@ index 5d7a21e..9c4b280 100644
 --\x20
 2.47.0
 `;
+export const demoPatchSeries = [
+  {
+    filename: '0000-cover-letter.patch',
+    subject: '[PATCH 0/2] sched: recheck affinity during task wakeup',
+    body: 'This series rechecks the destination CPU during wakeup and adds a regression test.\n'
+  },
+  {
+    filename: '0001-sched-recheck-affinity.patch',
+    subject: '[PATCH 1/2] sched: recheck affinity during task wakeup',
+    body: patch.replace('Alex Morgan <alex@example.org>', 'Demo Developer <you@example.org>')
+  },
+  {
+    filename: '0002-test-wakeup-migration.patch',
+    subject: '[PATCH 2/2] selftests: cover migration during wakeup',
+    body: `Exercise a wakeup on a CPU outside the new affinity mask.
+
+Signed-off-by: Demo Developer <you@example.org>
+---
+diff --git a/tools/testing/selftests/sched/test_wakeup.py b/tools/testing/selftests/sched/test_wakeup.py
+--- a/tools/testing/selftests/sched/test_wakeup.py
++++ b/tools/testing/selftests/sched/test_wakeup.py
+@@ -1,2 +1,5 @@
+ def test_wakeup():
+     assert select_cpu({0, 1}, 0) == 0
++
++def test_wakeup_after_migration():
++    assert select_cpu({1}, 0) == 1
+`
+  }
+].map((message, number) => ({ ...message, to: 'kernel-demo@example.org', cc: '',
+  sequence: { number, total: 2 } }));
+
+function sentMessage(raw, id, threadId) {
+  const split = raw.match(/\r?\n\r?\n/);
+  const headers = raw.slice(0, split.index).replace(/\r?\n[ \t]/g, ' ');
+  const h = name => headers.match(new RegExp(`^${name}: (.*)$`, 'mi'))?.[1] || '';
+  const body = raw.slice(split.index + split[0].length);
+  return { id, threadId, from: decodeWords(h('From')), to: h('To'), cc: h('Cc'), subject: decodeWords(h('Subject')),
+    body, date: Date.now(), messageId: h('Message-ID'), inReplyTo: h('In-Reply-To'), references: h('References'),
+    listId: '', listPost: '', labelIds: ['SENT'], attachments: [], hasPlainText: true, snippet: body.slice(0, 140), raw };
+}
+
 const seeds = [
   ['[PATCH v3 1/2] sched: recheck affinity during task wakeup', 'Alex Morgan', 'linux-kernel', patch, 3],
   ['[PATCH v3 2/2] sched: add coverage for concurrent migration', 'Alex Morgan', 'linux-kernel', 'Add a regression test exercising affinity changes during wakeup.\n\nThis is the second patch of the demo series.\n\nSigned-off-by: Alex Morgan <alex@example.org>\n', 1],
@@ -83,13 +125,15 @@ export class DemoMailbox {
   async modify(id, add, remove) { const thread = this.threads.get(id); if (!thread) throw new AppError('Thread not found.', 404); for (const message of thread.messages) message.labelIds = [...new Set([...message.labelIds.filter(l => !remove.includes(l)), ...add])]; return {}; }
   async send(raw, threadId) {
     const id = randomUUID();
-    const split = raw.indexOf('\r\n\r\n');
-    const headers = raw.slice(0, split).replace(/\r\n[ \t]/g, ' ');
-    const h = name => headers.match(new RegExp(`^${name}: (.*)$`, 'mi'))?.[1] || '';
-    const message = { id, threadId: threadId || id, from: h('From'), to: h('To'), cc: h('Cc'), subject: h('Subject'), body: raw.slice(split + 4), date: Date.now(), messageId: h('Message-ID'), inReplyTo: h('In-Reply-To'), references: h('References'), listId: '', listPost: '', labelIds: ['SENT'], attachments: [], hasPlainText: true, snippet: raw.slice(split + 4, split + 144), raw };
+    const message = sentMessage(raw, id, threadId || id);
     const thread = this.threads.get(threadId) || { id: message.threadId, messages: [] };
     thread.messages.push(message); this.threads.set(thread.id, thread);
     return { id, threadId: thread.id };
+  }
+  async sendSeries(raws) {
+    const id = randomUUID();
+    const messages = raws.map(raw => sentMessage(raw, randomUUID(), id));
+    this.threads.set(id, { id, messages });
   }
   async drafts() { return { drafts: [...this.savedDrafts.values()].map(d => ({ id: d.id, message: { threadId: d.threadId } })) }; }
   async draft(id) { const draft = this.savedDrafts.get(id); if (!draft) throw new AppError('Draft not found.', 404); return structuredClone(draft); }
