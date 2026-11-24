@@ -404,6 +404,7 @@ async function sendMessage() {
 for (const button of document.querySelectorAll('[data-close]')) on(button, 'click', () => $(`#${button.dataset.close}`).close());
 for (const id of ['#connect-button', '#welcome-connect', '#demo-connect']) on(id, 'click', () => connect());
 on('#b4-connect', 'click', connectRelay);
+on('#b4-setup-info', 'click', () => modal('#b4-setup-dialog'));
 on('#settings-connect', 'click', () => connect(true));
 on('#oauth-connect', 'click', () => window.location.assign('/auth/start'));
 for (const id of ['#demo-button', '#settings-demo']) on(id, 'click', openDemo);
