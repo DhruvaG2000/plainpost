@@ -192,6 +192,68 @@ test('anonymous lore imports require CSRF; raw and mbox downloads are session sc
   assert.equal((await f.request('/threading.js')).status, 200);
 });
 
+test('demo can retain an open lore thread and fetch a different one', async t => {
+  const urls = ['first', 'second'].map(name => 'https://lore.kernel.org/lkml/' + name + '@example.org/');
+  const visited = [];
+  const f = await fixture(t, { fetcher: async url => {
+    const name = String(url).match(/(first|second)(?:%40|@)example\.org/)?.[1];
+    assert.ok(name);
+    visited.push(name);
+    const raw = Buffer.from('From: Author <author@example.org>\nSubject: ' + name
+      + '\nMessage-ID: <' + name + '@example.org>\n\n+\tpreserve tabs  \n');
+    return new Response(gzipSync(toMbox([raw])));
+  } });
+  const fetchThread = async url => {
+    const response = await f.request('/api/lore/import', { method: 'POST', body: { url } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await f.status();
+  const first = await fetchThread(urls[0]);
+  await f.demo();
+  assert.equal((await f.request('/api/lore/threads/' + first.id + '/mbox')).status, 200);
+  const second = await fetchThread(urls[1]);
+  assert.deepEqual(visited, ['first', 'second']);
+  assert.equal(second.messages[0].subject, 'second');
+  assert.equal(second.messages[0].body, '+\tpreserve tabs  \n');
+  assert.equal((await f.status()).provider, 'demo');
+});
+
+test('demo previews and sends one isolated thread containing the exact reviewed series', async t => {
+  const b4Relay = loadB4RelayConfig({
+    B4_RELAY_URL: 'https://relay.example.org/_b4_submit', B4_RELAY_FROM: 'author@example.org'
+  });
+  const f = await fixture(t, { config: { b4Relay }, fetcher: () => assert.fail('Demo called the external relay.') });
+  const post = (route, body) => f.request('/api/patch-series/' + route, { method: 'POST', body });
+  await f.demo();
+  const loaded = await post('load', { path: '/nonexistent/real-patches' });
+  assert.equal(loaded.status, 200);
+  const { id, messages } = await loaded.json();
+  assert.deepEqual(messages.map(message => message.sequence.number), [0, 1, 2]);
+  assert.equal((await post('send', { id })).status, 409);
+  const edits = messages.map(({ to, cc, subject, body }) => ({ to, cc, subject, body }));
+  edits[2].subject += ' résumé';
+  edits[1].body += '\n+\tkeep trailing spaces  \n';
+  const reviewedResponse = await post('preview', { id, messages: edits });
+  assert.equal(reviewedResponse.status, 200);
+  const reviewed = await reviewedResponse.json();
+  assert.match(reviewed.messages[0].raw, /^From: you@example.org$/m);
+  assert.ok(reviewed.messages[1].raw.endsWith(edits[1].body));
+  assert.ok(reviewed.messages[2].raw.includes('In-Reply-To: ' + reviewed.messages[0].messageId));
+  const responses = await Promise.all([post('send', { id: reviewed.id }), post('send', { id: reviewed.id })]);
+  for (const response of responses) assert.deepEqual(await response.json(), { ok: true, count: 3 });
+  const sent = await (await f.request('/api/threads?q=in:sent')).json();
+  assert.equal(sent.threads.length, 1);
+  const thread = await (await f.request('/api/threads/' + sent.threads[0].id)).json();
+  assert.deepEqual(thread.messages.map(message => message.subject), edits.map(message => message.subject));
+  for (const [i, message] of thread.messages.entries()) {
+    assert.equal(await (await f.request('/api/messages/' + message.id + '/raw')).text(), reviewed.messages[i].raw);
+  }
+  await f.demo();
+  assert.equal((await post('send', { id: reviewed.id })).status, 409);
+  assert.deepEqual((await (await f.request('/api/threads?q=in:sent')).json()).threads, []);
+});
+
 test('isolated demo supports list filters, read/star/archive/trash/restore and raw exports', async t => {
   const f = await fixture(t); await f.demo();
   const result = await (await f.request('/api/threads?q=in:inbox')).json(); assert.equal(result.threads.length, 10);

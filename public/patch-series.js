@@ -1,12 +1,13 @@
 import { mountComposer } from './editor.js';
 
-export function mountPatchSeries({ api, styledBody, escape }) {
+export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
   const $ = selector => document.querySelector(selector);
   const dialog = $('#patch-series-dialog'), previewDialog = $('#series-preview-dialog');
   const editForm = $('#series-edit'), loadForm = $('#series-load');
   const selector = $('#series-message'), send = $('#confirm-series');
   const editStatus = $('#series-edit-status'), sendStatus = $('#series-send-status');
   const draftFields = ['to', 'cc', 'subject'];
+  let demo = false;
   let draft = null, preview = null, selected = 0, busy = false, attempted = false;
   const editor = mountComposer($('#series-body'), {
     change: () => { if (draft) draft.messages[selected].body = editor.getValue(); },
@@ -23,7 +24,7 @@ export function mountPatchSeries({ api, styledBody, escape }) {
 
   function setBusy(value) {
     busy = value;
-    for (const element of document.querySelectorAll('#series-load input, #series-load button, #series-edit input, #series-edit select, #series-edit button, #patch-series-dialog .dialog-heading button, #series-preview-dialog button')) {
+    for (const element of document.querySelectorAll('#series-load input, #series-load button, #load-demo-series, #series-edit input, #series-edit select, #series-edit button, #patch-series-dialog .dialog-heading button, #series-preview-dialog button')) {
       element.disabled = value;
     }
     editor.setOption('readOnly', busy);
@@ -55,7 +56,7 @@ export function mountPatchSeries({ api, styledBody, escape }) {
   }
 
   function renderPreview(messages) {
-    $('#series-preview-title').textContent = `Review ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} for b4 relay`;
+    $('#series-preview-title').textContent = `Review ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} for ${demo ? 'the demo mailbox' : 'b4 relay'}`;
     $('#series-preview').innerHTML = messages.map((message, i) => {
       const boundary = message.raw.indexOf('\n\n');
       const headers = message.raw.slice(0, boundary);
@@ -70,11 +71,10 @@ export function mountPatchSeries({ api, styledBody, escape }) {
     }).join('');
   }
 
-  loadForm.addEventListener('submit', event => {
-    event.preventDefault();
-    run(editStatus, 'Reading local patches…', async () => {
+  function loadDraft(input) {
+    run(editStatus, demo ? 'Loading sample patches…' : 'Reading local patches…', async () => {
       draft = await api('/api/patch-series/load', {
-        method: 'POST', body: JSON.stringify({ path: $('#series-path').value.trim() })
+        method: 'POST', body: JSON.stringify(input)
       });
       preview = null;
       attempted = false;
@@ -86,7 +86,13 @@ export function mountPatchSeries({ api, styledBody, escape }) {
       const missing = draft.messages.some(message => !message.to.trim());
       status(editStatus, missing ? 'Add a To address to any message without one, or enter a shared To address above.' : '');
     });
+  }
+
+  loadForm.addEventListener('submit', event => {
+    event.preventDefault();
+    loadDraft({ path: $('#series-path').value.trim() });
   });
+  $('#load-demo-series').addEventListener('click', () => loadDraft({}));
 
   selector.addEventListener('change', () => showMessage(Number(selector.value)));
   for (const field of draftFields) {
@@ -108,7 +114,7 @@ export function mountPatchSeries({ api, styledBody, escape }) {
         method: 'POST', body: JSON.stringify({ id: draft.id, messages })
       });
       renderPreview(preview.messages);
-      send.textContent = `Send ${preview.messages.length === 1 ? 'message' : 'series'} through b4 relay`;
+      send.textContent = demo ? 'Send series in demo' : `Send ${preview.messages.length === 1 ? 'message' : 'series'} through b4 relay`;
       status(editStatus, '');
       status(sendStatus, '');
       $('#back-to-patches').textContent = 'Keep editing';
@@ -118,20 +124,34 @@ export function mountPatchSeries({ api, styledBody, escape }) {
 
   send.addEventListener('click', () => {
     if (!preview || attempted) return;
-    run(sendStatus, 'Signing and submitting the reviewed messages…', async () => {
+    run(sendStatus, demo ? 'Sending to the demo mailbox…' : 'Signing and submitting the reviewed messages…', async () => {
       attempted = true;
       const result = await api('/api/patch-series/send', {
         method: 'POST', body: JSON.stringify({ id: preview.id })
       });
-      const root = preview.messages[0].messageId.slice(1, -1);
-      const link = document.createElement('a');
-      link.href = `https://lore.kernel.org/r/${encodeURIComponent(root)}`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = 'Find on lore';
-      status(sendStatus, `Relay accepted ${result.count} ${result.count === 1 ? 'message' : 'messages'}. `);
-      sendStatus.append(link);
-      status(editStatus, 'Relay submission accepted. Load a patch file or directory to start a new draft.');
+      if (demo) {
+        const view = document.createElement('button');
+        view.type = 'button';
+        view.textContent = 'View in Sent';
+        view.addEventListener('click', () => {
+          previewDialog.close();
+          dialog.close();
+          viewDemoSent();
+        });
+        status(sendStatus, `Saved ${result.count} messages to Demo Sent. `);
+        sendStatus.append(view);
+        status(editStatus, 'Series sent in the demo. Load the sample series to start a new draft.');
+      } else {
+        const root = preview.messages[0].messageId.slice(1, -1);
+        const link = document.createElement('a');
+        link.href = `https://lore.kernel.org/r/${encodeURIComponent(root)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Find on lore';
+        status(sendStatus, `Relay accepted ${result.count} ${result.count === 1 ? 'message' : 'messages'}. `);
+        sendStatus.append(link);
+        status(editStatus, 'Relay submission accepted. Load a patch file or directory to start a new draft.');
+      }
       $('#back-to-patches').textContent = 'Done';
     }).then(() => {
       if (sendStatus.classList.contains('error')) {
@@ -149,8 +169,23 @@ export function mountPatchSeries({ api, styledBody, escape }) {
     button.addEventListener('click', () => previewDialog.close());
   }
   return {
-    open() {
+    open(demoMode) {
       if (dialog.open) return;
+      if (demo !== demoMode) {
+        demo = demoMode;
+        draft = null;
+        preview = null;
+        attempted = false;
+        editForm.hidden = true;
+        status(editStatus, '');
+        setBusy(false);
+      }
+      loadForm.hidden = demo;
+      $('#series-demo-load').hidden = !demo;
+      $('#patch-series-title').textContent = demo ? 'Draft patches in the demo' : 'Draft patches for b4 relay';
+      $('#series-preview-note').textContent = demo
+        ? 'These messages will be saved together in Demo Sent.'
+        : 'Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.';
       dialog.showModal();
       editor.refresh();
     }

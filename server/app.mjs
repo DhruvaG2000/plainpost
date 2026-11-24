@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, buildRawMail, toMbox } from './mail.mjs';
 import { Gmail, GMAIL_SCOPE, exchangeToken, googleRequest } from './gmail.mjs';
-import { DemoMailbox } from './demo.mjs';
+import { DemoMailbox, demoPatchSeries } from './demo.mjs';
 import { fetchLore } from './lore.mjs';
 import { loadMailConfig, publicMailConfig } from './mail-config.mjs';
 import { ImapMailbox } from './imap.mjs';
@@ -54,6 +54,14 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
     if (provider === 'demo') demoMailboxes.set(id, new DemoMailbox());
     await vault.save(); setCookie(res, token); return { id, session: vault.data.sessions[id] };
   }
+  function transferArchives(oldId, id) {
+    for (const [key, entry] of archives) {
+      if (key.startsWith(oldId + ':')) {
+        archives.delete(key);
+        archives.set(id + key.slice(oldId.length), entry);
+      }
+    }
+  }
   const json = (res, data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); };
   const redirect = (res, path) => { res.writeHead(303, { Location: path }); res.end(); };
   async function body(req, maxBytes = 3 * 1024 * 1024) {
@@ -100,12 +108,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         await body(req);
         if (!config.b4Relay) throw new AppError('Configure the b4 relay on the Plainpost server first.');
         const result = await newSession(res, sessionId, 'b4', config.b4Relay.email);
-        for (const [key, entry] of archives) {
-          if (key.startsWith(sessionId + ':')) {
-            archives.delete(key);
-            archives.set(result.id + key.slice(sessionId.length), entry);
-          }
-        }
+        transferArchives(sessionId, result.id);
         return json(res, { ok: true });
       }
       if (path.startsWith('/api/lore/')) {
@@ -128,7 +131,12 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         }
         throw new AppError('Archive endpoint not found.', 404);
       }
-      if (path === '/api/demo' && req.method === 'POST') { await body(req); const result = await newSession(res, sessionId, 'demo', 'you@example.org'); return json(res, { ok: true, csrf: result.session.csrf }); }
+      if (path === '/api/demo' && req.method === 'POST') {
+        await body(req);
+        const result = await newSession(res, sessionId, 'demo', 'you@example.org');
+        transferArchives(sessionId, result.id);
+        return json(res, { ok: true, csrf: result.session.csrf });
+      }
       if (path === '/api/logout' && req.method === 'POST') {
         await body(req);
         if (['gmail', 'imap'].includes(session.provider)) {
@@ -166,58 +174,60 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
       }
       if (path.startsWith('/api/')) {
         if (!session || session.provider === 'anonymous') throw new AppError('Connect Gmail or b4 relay, or open the demo mailbox.', 401);
+        const demo = session.provider === 'demo';
+        const relay = session.provider === 'b4' ? config.b4Relay : null;
         let mailbox;
         if (session.provider === 'imap') {
           const mail = await mailConfigLoader();
           if (!mail.configured || mail.email !== session.email) throw new AppError('Mail settings changed. Open settings and connect Gmail again.', 401);
           mailbox = imapFactory(mail);
         } else if (session.provider === 'b4') {
-          const relay = config.b4Relay;
           if (relay?.email !== session.email) throw new AppError('Relay settings changed. Connect b4 relay again.', 401);
-          if (path.startsWith('/api/patch-series/') && req.method === 'POST') {
-            for (const [key, entry] of patchDrafts) if (entry.expiresAt < Date.now() && !entry.sending) patchDrafts.delete(key);
-            const draft = patchDrafts.get(sessionId);
-            if (path === '/api/patch-series/load') {
-              const input = await body(req);
-              const messages = await loadPatchSeries(input.path);
-              if (vault.data.sessions[sessionId] !== session) throw new AppError('Reconnect to b4 relay.', 401);
-              if (patchDrafts.get(sessionId)?.sending) throw new AppError('Wait for the current relay submission.', 409);
-              if (!patchDrafts.has(sessionId) && patchDrafts.size >= 8) throw new AppError('Too many patch drafts are open. Try again later.', 503);
-              const id = random();
-              patchDrafts.set(sessionId, { id, messages, expiresAt: Date.now() + 3600000 });
-              return json(res, { id, messages });
-            }
-            if (path === '/api/patch-series/preview') {
-              const input = await body(req, MAX_SERIES_BYTES * 2 + 1024 * 1024);
-              if (!draft || patchDrafts.get(sessionId) !== draft || input.id !== draft.id) {
-                throw new AppError('The patch draft expired or changed. Load the files again.', 409);
-              }
-              if (draft.attempt) throw new AppError('This draft already has a relay submission attempt. Check the result before loading it again.', 409);
-              const messages = buildPatchSeries(draft.messages, input.messages, relay.from);
-              const id = random();
-              draft.preview = { id, raw: messages.map(message => message.raw) };
-              draft.expiresAt = Date.now() + 3600000;
-              return json(res, { id, messages });
-            }
-            if (path === '/api/patch-series/send') {
-              const input = await body(req);
-              if (!draft || patchDrafts.get(sessionId) !== draft || !draft.preview || input.id !== draft.preview.id) {
-                throw new AppError('Review the current series before sending.', 409);
-              }
-              if (!draft.attempt) {
-                draft.sending = true;
-                draft.attempt = sendViaB4Relay(relay, draft.preview.raw, fetcher).finally(() => { draft.sending = false; });
-                draft.expiresAt = Date.now() + 3600000;
-              }
-              await draft.attempt;
-              return json(res, { ok: true, count: draft.preview.raw.length });
-            }
-            throw new AppError('Patch series endpoint not found.', 404);
-          }
-          if (path !== '/api/send' || req.method !== 'POST') throw new AppError('b4 relay provides outgoing delivery only.', 405);
           mailbox = { from: relay.from, send: raw => sendViaB4Relay(relay, raw, fetcher) };
-        } else mailbox = session.provider === 'demo' ? demoMailboxes.get(sessionId) : new Gmail(config, vault, session.email, fetcher);
+        } else mailbox = demo ? demoMailboxes.get(sessionId) : new Gmail(config, vault, session.email, fetcher);
         if (!mailbox) throw new AppError('Demo session expired. Open the demo again.', 401);
+        if ((demo || relay) && path.startsWith('/api/patch-series/') && req.method === 'POST') {
+          for (const [key, entry] of patchDrafts) if (entry.expiresAt < Date.now() && !entry.sending) patchDrafts.delete(key);
+          const draft = patchDrafts.get(sessionId);
+          if (path === '/api/patch-series/load') {
+            const input = await body(req);
+            const messages = demo ? demoPatchSeries : await loadPatchSeries(input.path);
+            if (vault.data.sessions[sessionId] !== session) throw new AppError('Your session changed. Reopen the patch composer.', 401);
+            if (patchDrafts.get(sessionId)?.sending) throw new AppError('Wait for the current submission.', 409);
+            if (!patchDrafts.has(sessionId) && patchDrafts.size >= 8) throw new AppError('Too many patch drafts are open. Try again later.', 503);
+            const id = random();
+            patchDrafts.set(sessionId, { id, messages, expiresAt: Date.now() + 3600000 });
+            return json(res, { id, messages });
+          }
+          if (path === '/api/patch-series/preview') {
+            const input = await body(req, MAX_SERIES_BYTES * 2 + 1024 * 1024);
+            if (!draft || patchDrafts.get(sessionId) !== draft || input.id !== draft.id) {
+              throw new AppError('The patch draft expired or changed. Load the files again.', 409);
+            }
+            if (draft.attempt) throw new AppError('This draft already has a send attempt. Check the result before loading it again.', 409);
+            const messages = buildPatchSeries(draft.messages, input.messages, relay?.from || session.email);
+            const id = random();
+            draft.preview = { id, raw: messages.map(message => message.raw) };
+            draft.expiresAt = Date.now() + 3600000;
+            return json(res, { id, messages });
+          }
+          if (path === '/api/patch-series/send') {
+            const input = await body(req);
+            if (!draft || patchDrafts.get(sessionId) !== draft || !draft.preview || input.id !== draft.preview.id) {
+              throw new AppError('Review the current series before sending.', 409);
+            }
+            if (!draft.attempt) {
+              draft.sending = true;
+              const send = demo ? mailbox.sendSeries(draft.preview.raw) : sendViaB4Relay(relay, draft.preview.raw, fetcher);
+              draft.attempt = send.finally(() => { draft.sending = false; });
+              draft.expiresAt = Date.now() + 3600000;
+            }
+            await draft.attempt;
+            return json(res, { ok: true, count: draft.preview.raw.length });
+          }
+          throw new AppError('Patch series endpoint not found.', 404);
+        }
+        if (relay && (path !== '/api/send' || req.method !== 'POST')) throw new AppError('b4 relay provides outgoing delivery only.', 405);
         if (path === '/api/labels' && req.method === 'GET') return json(res, { labels: await mailbox.labels() });
         if (path === '/api/threads' && req.method === 'GET') return json(res, await mailbox.list({ q: url.searchParams.get('q') || 'in:inbox', pageToken: url.searchParams.get('pageToken') || '' }));
         const threadMatch = path.match(/^\/api\/threads\/([^/]+)(?:\/(modify|mbox))?$/);
