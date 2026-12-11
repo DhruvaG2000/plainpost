@@ -24,7 +24,7 @@ test('send-only config is opt-in, reads only global identity and never loads SMT
   assert.equal(await loadGitSendEmailConfig({}, { run }), null);
   assert.deepEqual(calls, []);
   assert.deepEqual(await loadGitSendEmailConfig({ GIT_SEND_EMAIL: '1' }, { run }), sender);
-  assert.deepEqual(calls, [['config', '--global', '--get', 'sendemail.from']]);
+  assert.deepEqual(calls, [['config', '--global', '--includes', '--get', 'sendemail.from']]);
   const fallback = async args => {
     const key = args.at(-1);
     if (key === 'sendemail.from') throw Object.assign(new Error(), { code: 1 });
@@ -92,6 +92,12 @@ test('real git send-email preserves patch bytes/threading and overrides unreview
   });
   process.env.GIT_CONFIG_GLOBAL = config;
   process.env.GIT_CONFIG_NOSYSTEM = '1';
+  const globalConfig = join(dir, 'global-gitconfig');
+  await writeFile(globalConfig, `[include]\n path = ${config}\n`, { mode: 0o600 });
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  assert.deepEqual(await loadGitSendEmailConfig({ GIT_SEND_EMAIL: '1' }), {
+    from: 'ignored@example.org', email: 'ignored@example.org'
+  });
   for (const from of [sender.from, 'René Author <author@example.org>', '"Author, Patch" <author@example.org>']) {
     const raw = buildRawMail({
       to: 'list@example.org', cc: 'reviewer@example.org, author@example.org',
