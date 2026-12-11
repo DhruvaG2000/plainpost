@@ -13,6 +13,7 @@ import { ImapMailbox } from './imap.mjs';
 import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES } from './patch-series.mjs';
 import { sendViaB4Relay } from './b4-relay.mjs';
 import { checkPassword } from './access.mjs';
+import { sendViaGit } from './git-send-email.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -42,11 +43,11 @@ const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p.length === 2));
 const safeId = value => { if (!/^[a-zA-Z0-9_-]{1,256}$/.test(value || '')) throw new AppError('Invalid resource ID.'); return value; };
 
-export async function createApp(config, vault, { fetcher = fetch, mailConfigLoader = loadMailConfig, imapFactory = settings => new ImapMailbox(settings) } = {}) {
+export async function createApp(config, vault, { fetcher = fetch, mailConfigLoader = loadMailConfig, imapFactory = settings => new ImapMailbox(settings), gitSender = sendViaGit } = {}) {
   const flows = new Map(), demoMailboxes = new Map(), sends = new Map();
   const archives = new Map(), patchDrafts = new Map(), unlocks = new Map();
   const cookieName = config.demoOnly ? 'plainpost_demo' : 'plainpost_session';
-  const privateProviders = new Set(['gmail', 'imap', 'b4']);
+  const privateProviders = new Set(['gmail', 'imap', 'b4', 'git']);
   let checkingPassword = false, failedPasswords = 0, retryAfter = 0;
   for (const [id, session] of Object.entries(vault.data.sessions)) if (session.expiresAt < Date.now() || !privateProviders.has(session.provider)) delete vault.data.sessions[id];
 
@@ -116,14 +117,15 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         if (!unlocked) {
           const demo = session.provider === 'demo';
           const access = config.demoOnly ? 'demo-only' : config.passwordVerifier ? 'locked' : 'setup';
-          return json(res, { access, connected: demo, provider: demo ? 'demo' : 'anonymous', email: demo ? session.email : '', from: demo ? session.email : '', csrf: session.csrf, configured: false, mail: publicMailConfig({ configured: false, path: '' }), b4Relay: false, appUrl: config.appUrl });
+          return json(res, { access, connected: demo, provider: demo ? 'demo' : 'anonymous', email: demo ? session.email : '', from: demo ? session.email : '', csrf: session.csrf, configured: false, mail: publicMailConfig({ configured: false, path: '' }), b4Relay: false, gitSendEmail: false, appUrl: config.appUrl });
         }
         const mail = await mailConfigLoader();
         let active = true;
         if (session.provider === 'imap') active = mail.configured && mail.email === session.email;
         if (session.provider === 'b4') active = config.b4Relay?.email === session.email;
-        const from = session.provider === 'b4' ? config.b4Relay?.from : session.provider === 'imap' ? mail.from : session.email;
-        return json(res, { access: 'unlocked', connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, appUrl: config.appUrl });
+        if (session.provider === 'git') active = config.gitSendEmail?.email === session.email;
+        const from = session.provider === 'git' ? config.gitSendEmail?.from : session.provider === 'b4' ? config.b4Relay?.from : session.provider === 'imap' ? mail.from : session.email;
+        return json(res, { access: 'unlocked', connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, gitSendEmail: !!config.gitSendEmail, appUrl: config.appUrl });
       }
       if (path === '/api/unlock' && req.method === 'POST') {
         if (config.demoOnly || !config.passwordVerifier) throw new AppError('Password access is unavailable on this listener.', 403);
@@ -165,11 +167,13 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         await newSession(res, sessionId, 'imap', mail.email);
         return json(res, { ok: true });
       }
-      if (path === '/api/connect/b4' && req.method === 'POST') {
+      if (['/api/connect/b4', '/api/connect/git'].includes(path) && req.method === 'POST') {
         await body(req);
         if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
-        if (!config.b4Relay) throw new AppError('Configure the b4 relay on the Plainpost server first.');
-        const result = await newSession(res, sessionId, 'b4', config.b4Relay.email);
+        const provider = path.endsWith('/git') ? 'git' : 'b4';
+        const settings = provider === 'git' ? config.gitSendEmail : config.b4Relay;
+        if (!settings) throw new AppError('Configure ' + (provider === 'git' ? 'git send-email' : 'the b4 relay') + ' on the Plainpost server first.');
+        const result = await newSession(res, sessionId, provider, settings.email);
         transferArchives(sessionId, result.id);
         return json(res, { ok: true });
       }
@@ -238,22 +242,27 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         } catch { return redirect(res, '/?auth_error=exchange_failed'); }
       }
       if (path.startsWith('/api/')) {
-        if (!session || session.provider === 'anonymous') throw new AppError('Connect Gmail or b4 relay, or open the demo mailbox.', 401);
+        if (!session || session.provider === 'anonymous') throw new AppError('Connect a mail transport, or open the demo mailbox.', 401);
         const demo = session.provider === 'demo';
         if (!demo && !unlocked) throw new AppError('Unlock Plainpost to access private mail.', 401);
         const relay = session.provider === 'b4' ? config.b4Relay : null;
+        const git = session.provider === 'git' ? config.gitSendEmail : null;
+        const sendOnly = session.provider === 'b4' || session.provider === 'git';
         let mailbox;
         if (session.provider === 'imap') {
           const mail = await mailConfigLoader();
           if (!isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
           if (!mail.configured || mail.email !== session.email) throw new AppError('Mail settings changed. Open settings and connect Gmail again.', 401);
           mailbox = imapFactory(mail);
+        } else if (session.provider === 'git') {
+          if (git?.email !== session.email) throw new AppError('Git settings changed. Connect git send-email again.', 401);
+          mailbox = { from: git.from, send: raw => gitSender(git, raw) };
         } else if (session.provider === 'b4') {
           if (relay?.email !== session.email) throw new AppError('Relay settings changed. Connect b4 relay again.', 401);
           mailbox = { from: relay.from, send: raw => sendViaB4Relay(relay, raw, fetcher) };
         } else mailbox = demo ? demoMailboxes.get(sessionId) : new Gmail(config, vault, session.email, fetcher);
         if (!mailbox) throw new AppError('Demo session expired. Open the demo again.', 401);
-        if ((demo || relay) && path.startsWith('/api/patch-series/') && req.method === 'POST') {
+        if ((demo || sendOnly) && path.startsWith('/api/patch-series/') && req.method === 'POST') {
           for (const [key, entry] of patchDrafts) if (entry.expiresAt < Date.now() && !entry.sending) patchDrafts.delete(key);
           const draft = patchDrafts.get(sessionId);
           if (path === '/api/patch-series/load') {
@@ -273,7 +282,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
               throw new AppError('The patch draft expired or changed. Load the files again.', 409);
             }
             if (draft.attempt) throw new AppError('This draft already has a send attempt. Check the result before loading it again.', 409);
-            const messages = buildPatchSeries(draft.messages, input.messages, relay?.from || session.email);
+            const messages = buildPatchSeries(draft.messages, input.messages, mailbox.from || session.email);
             const id = random();
             draft.preview = { id, raw: messages.map(message => message.raw) };
             draft.expiresAt = Date.now() + 3600000;
@@ -287,7 +296,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
             }
             if (!draft.attempt) {
               draft.sending = true;
-              const send = demo ? mailbox.sendSeries(draft.preview.raw) : sendViaB4Relay(relay, draft.preview.raw, fetcher);
+              const send = demo ? mailbox.sendSeries(draft.preview.raw) : git ? gitSender(git, draft.preview.raw) : sendViaB4Relay(relay, draft.preview.raw, fetcher);
               draft.attempt = send.finally(() => { draft.sending = false; });
               draft.expiresAt = Date.now() + 3600000;
             }
@@ -296,7 +305,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           }
           throw new AppError('Patch series endpoint not found.', 404);
         }
-        if (relay && (path !== '/api/send' || req.method !== 'POST')) throw new AppError('b4 relay provides outgoing delivery only.', 405);
+        if (sendOnly && (path !== '/api/send' || req.method !== 'POST')) throw new AppError('This transport provides outgoing delivery only.', 405);
         if (path === '/api/labels' && req.method === 'GET') return json(res, { labels: await mailbox.labels() });
         if (path === '/api/threads' && req.method === 'GET') return json(res, await mailbox.list({ q: url.searchParams.get('q') || 'in:inbox', pageToken: url.searchParams.get('pageToken') || '' }));
         const threadMatch = path.match(/^\/api\/threads\/([^/]+)(?:\/(modify|mbox))?$/);
@@ -324,8 +333,8 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         if (draftMatch && req.method === 'GET') return json(res, await mailbox.draft(safeId(draftMatch[1])));
         if ((path === '/api/send' || path === '/api/drafts') && req.method === 'POST') {
           const input = await body(req);
-          if (session.provider === 'b4' && (input.bcc || input.draftId)) {
-            throw new AppError('b4 relay supports To and Cc and drafts kept in this browser tab.');
+          if (sendOnly && (input.bcc || input.draftId)) {
+            throw new AppError('Send-only transports support To and Cc and drafts kept in this browser tab.');
           }
           if (!demo && !isUnlocked(sessionId, session)) throw new AppError('Unlock Plainpost and try again.', 401);
           const raw = buildRawMail(input, mailbox.from || session.email);

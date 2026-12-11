@@ -1,6 +1,6 @@
 # Plainpost
 
-A standalone, keyboard-driven public lore reader for Linux kernel mailing lists with Gmail IMAP/SMTP and optional b4 relay sending. The interface follows lore's compact, monospace layout: an ASCII reply tree, one selected message, full headers, and parent/previous/next navigation. The composer sends **only `text/plain; charset=UTF-8`**. Gmail uses a Mutt-style home config and app password by default; no Google Cloud project is needed. No build step or database service is required.
+A standalone, keyboard-driven public lore reader for Linux kernel mailing lists with send-only Git SMTP, Gmail IMAP/SMTP, and optional b4 relay sending. The interface follows lore's compact, monospace layout: an ASCII reply tree, one selected message, full headers, and parent/previous/next navigation. The composer sends **only `text/plain; charset=UTF-8`**. Send-only mode delegates authentication to `git send-email`; Gmail mailbox access uses a Mutt-style home config and app password. Neither needs a Google Cloud project. No build step or database service is required.
 
 ![Plainpost reading a real lore thread](docs/lore.jpg)
 
@@ -23,7 +23,7 @@ Use `npm start`, `npm run dev`, and `npm test` to serve, develop, and test. The 
 
 ## Unlock private mail
 
-Demo and public lore work immediately. Gmail, live b4 relay, and local patch paths require a Plainpost password. Set it in a terminal on the Plainpost host as the user running the app:
+Demo and public lore work immediately. Live sending, Gmail, and local patch paths require a Plainpost password. Set it in a terminal on the Plainpost host as the user running the app:
 
 ```sh
 npm run password:set
@@ -82,6 +82,61 @@ Click a subject in the tree to select that message. Branches follow `In-Reply-To
 Select a message and choose **Reply** or **Reply all** to compose a plain-text response with its original threading headers. Gmail can deliver these replies. A b4 relay can deliver them if its submission policy permits replies. Lore IDs never become Gmail API thread IDs. Gmail uses the reply headers to associate the response; Gmail may create a conversation if the original message is absent from your mailbox. Original `.eml`, displayed patch/text, and thread mbox downloads are available. Archive attachments are retained in the original `.eml` rather than shown inline.
 
 Imported threads are read-only public archives, independent of your Gmail mailbox. The server keeps at most three imported threads in a session-scoped memory cache for 30 minutes; refetch the link after a restart or an expired download. Imports require network access and are limited to 8 MiB downloaded, 24 MiB expanded, and 1,000 messages. If lore returns an error or an anti-bot page, Plainpost reports it instead of displaying that page as email.
+
+## Send-only authentication with Git
+
+Read public lore and send replies or patch series **without granting mailbox access**.
+Like [HackerMail](https://github.com/sjp38/hackermail), Plainpost delegates outgoing
+delivery and SMTP authentication to the separately installed `git send-email`.
+
+1. Install Git's send-email component on the host (Ubuntu/Debian: `sudo apt install git-email`).
+2. Configure **global** Git settings as the OS user running Plainpost, not just in a kernel checkout. For Gmail:
+
+   ```sh
+   git config --global sendemail.from 'Your Name <you@gmail.com>'
+   git config --global sendemail.smtpServer smtp.gmail.com
+   git config --global sendemail.smtpServerPort 587
+   git config --global sendemail.smtpEncryption tls
+   git config --global sendemail.smtpUser you@gmail.com
+   ```
+
+   Other SMTP providers work with their own settings. If `sendemail.from` is absent,
+   Plainpost uses global `user.name` and `user.email`.
+3. Configure a Git credential helper usable by the service user without prompts.
+   For Gmail, use a Google app password with 2-Step Verification, not your account
+   password. Follow [Git's SMTP credential-helper setup](https://git-scm.com/docs/git-send-email#_use_gmail_as_the_smtp_server).
+   Prefer an OS-backed helper over plaintext `credential.helper store` or
+   `sendemail.smtpPass`. Plainpost does not retrieve or save SMTP credentials.
+   Unlock any required keyring before starting the service; browser requests cannot
+   answer terminal prompts. Test your Git setup separately before sending a real submission.
+4. Add `GIT_SEND_EMAIL=1` to `.env` (mode 600 on Unix), restart, unlock Plainpost,
+   and choose **settings → Use git send-email**. Connecting selects the identity;
+   it does **not** authenticate to SMTP or send a probe. Authentication happens on send.
+
+Use **Compose**, lore **Reply**, or **send patches**. Load a `git format-patch`
+file, numbered directory, or `--stdout` mailbox; b4 export and relay registration
+are not required. Review all recipients and content before sending. Git receives
+only reviewed To/Cc recipients; configured To/Cc/Bcc defaults, recipient/header
+generators, automatic trailer recipients, mailmap, and automatic threading are
+overridden. Existing Message-ID, In-Reply-To and References are preserved.
+
+Send-only mode has no inbox, server-side drafts, or Bcc; drafts remain in this tab.
+Outgoing messages use private temporary files removed after the attempt. Git runs
+outside the source checkout, using the host's global/system settings rather than
+repository-local settings. Credentials and any configured sendmail command remain
+under that OS account's control. Git delivery is not atomic across a series:
+**a failed series may already be partially delivered**. Failed/uncertain attempts
+are retained in memory and are not automatically retried. Inspect Sent mail or the
+list before starting another attempt, especially after a restart.
+
+### Attribution and license compatibility
+
+HackerMail's `hkml send`/`hkml init` inspired delegating sending and authentication
+to Git. HackerMail is GPL-2.0; Plainpost is MIT. This integration is independently
+written against Git's documented CLI: no HackerMail source was copied, translated,
+or bundled, and this change incorporates no GPL code. Git remains a separate
+user-installed program under its own license. Plainpost's MIT license is unchanged;
+copying HackerMail code would require a separate GPL compliance review.
 
 ## Send through a b4 relay
 
@@ -168,7 +223,7 @@ Enable **Vim keys** in the composer for Normal, Insert, and Visual mode editing.
 
 Tabs, trailing spaces, and blank lines are retained. The editor disables automatic wrapping; sending normalizes line endings to CRLF and supplies a final newline. It never uses HTML or `format=flowed`. The server rejects a body line over **998 UTF-8 bytes**, and bodies over **2 MiB**, rather than silently changing a patch. For Linux kernel submissions, manually wrap the patch explanation at 75 columns and keep trailers such as `Fixes:` on one line. Leave diff lines intact. The 998-byte limit applies to every body line and is checked separately from the kernel's prose guidance. Compare with the kernel's [email client guidance](https://docs.kernel.org/process/email-clients.html) and [patch submission guide](https://docs.kernel.org/process/submitting-patches.html).
 
-Incoming multipart messages display their `text/plain` parts only. HTML-only mail shows a notice with an original-message download; HTML is neither rendered nor converted. Drafts with HTML-only bodies or attachments are blocked from editing to avoid losing their content. Use **Insert patch** for a single inline patch in the regular composer. Use **send patches** for a series through b4 relay.
+Incoming multipart messages display their `text/plain` parts only. HTML-only mail shows a notice with an original-message download; HTML is neither rendered nor converted. Drafts with HTML-only bodies or attachments are blocked from editing to avoid losing their content. Use **Insert patch** for a single inline patch in the regular composer. Use **send patches** for a series through Git or b4 relay.
 
 Before sending in the web interface, select **Review & send**. The dialog shows the recipients, subject and full body with horizontal scrolling for long lines. Select **Send message** to send the reviewed content, or **Keep editing** to return to the composer. To check live delivery, send a test patch to yourself, download the received raw message, and apply it with `git am` on a branch at the expected base.
 
@@ -214,7 +269,7 @@ node scripts/smoke.mjs
 node scripts/check-lore.mjs
 ```
 
-Automated tests exercise home-config parsing and permissions, IMAP conversation pagination and UID validity, SMTP Bcc privacy and patch bytes, draft replacement/consumption, mailbox actions, MIME/HTML handling, CSRF/Host checks, OAuth, encrypted sessions, duplicate/uncertain sends, lore limits, nested ancestry and boot-service paths. The smoke script starts the real entrypoint with a temporary vault; `--linux-launcher` checks headless Linux startup. CI installs dependencies and tests Node 22 and 24 on Linux x64, Linux ARM64, and Windows. Mail servers are mocked; real Gmail login and delivery require your own credentials.
+Automated tests exercise home-config parsing and permissions, IMAP conversation pagination and UID validity, SMTP Bcc privacy and patch bytes, draft replacement/consumption, mailbox actions, MIME/HTML handling, CSRF/Host checks, OAuth, encrypted sessions, duplicate/uncertain sends, lore limits, nested ancestry and boot-service paths. Git send-only tests cover private temporary files, recipient controls, password/CSRF gates, reviewed patch snapshots and partial failures. On Unix with git-send-email installed, an integration test invokes the real Git sender with a local fake sendmail to check recipient overrides, exact body bytes and threading without delivering mail. That test skips otherwise. The smoke script starts the real entrypoint with a temporary vault; `--linux-launcher` checks headless Linux startup. CI installs dependencies and tests Node 22 and 24 on Linux x64, Linux ARM64, and Windows. Real SMTP authentication and delivery require your own credentials.
 
 Browser checks cover real lore imports, nested/flat views and parent navigation, the demo draft/reply/send flow, keyboard navigation, and a 390px mobile reader. The live archive check retrieved five real messages with three levels of replies. `docs/lore.jpg` shows that imported thread; `docs/mailbox.jpg` shows the demo mailbox.
 
@@ -224,6 +279,7 @@ server/app.mjs      HTTP routes, OAuth, sessions, and request protection
 server/gmail.mjs    Gmail API and token refresh
 server/imap.mjs     Gmail IMAP and plain RFC822 SMTP delivery
 server/b4-relay.mjs patatt signing and b4 web submission
+server/git-send-email.mjs  Send-only Git CLI delivery and host-side authentication
 server/patch-series.mjs  Local patch import and series preview
 server/mail-config.mjs  Static Mutt-style home settings
 server/mail.mjs     Plain MIME construction and mailbox export

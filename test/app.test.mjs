@@ -54,10 +54,13 @@ test('static app loads with strict CSP, no secrets or directory traversal expose
   const status = await f.status();
   assert.equal(status.configured, false);
   assert.equal(status.b4Relay, false);
+  assert.equal(status.gitSendEmail, false);
   assert.equal(status.access, 'locked');
   assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 403);
+  assert.equal((await f.request('/api/connect/git', { method: 'POST', body: {} })).status, 403);
   await f.unlock();
   assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 400);
+  assert.equal((await f.request('/api/connect/git', { method: 'POST', body: {} })).status, 400);
   assert.match((await f.request('/auth/start', { redirect: 'manual' })).headers.get('location'), /setup_required/);
 });
 
@@ -89,6 +92,70 @@ test('b4 relay config requires an HTTPS endpoint and a single sender', () => {
   });
   assert.throws(() => loadB4RelayConfig({ ...env, B4_RELAY_URL: 'http://relay.example.org' }), /HTTPS/);
   assert.throws(() => loadB4RelayConfig({ ...env, B4_RELAY_FROM: 'a@example.org, b@example.org' }), /one verified email/);
+});
+
+test('Git send-only gates private access, preserves lore, deduplicates replies and blocks mailbox APIs', async t => {
+  const gitSendEmail = { from: 'Patch Author <author@example.org>', email: 'author@example.org' };
+  const sent = [];
+  const f = await fixture(t, { config: { gitSendEmail }, gitSender: async (settings, raw) => {
+    assert.equal(settings, gitSendEmail);
+    sent.push(raw);
+    return { ok: true };
+  }, fetcher: async () => new Response(gzipSync(toMbox([
+    'From: Other <other@example.org>\nTo: list@example.org\nSubject: Thread\nMessage-ID: <root@example.org>\n\nPublic thread\n'
+  ]))) });
+  const post = (path, body = {}, headers) => f.request(path, { method: 'POST', body, headers });
+  assert.equal((await f.status()).gitSendEmail, false);
+  assert.equal((await post('/api/connect/git')).status, 403);
+  const archive = await (await post('/api/lore/import', { url: 'https://lore.kernel.org/lkml/root@example.org/' })).json();
+  assert.equal((await f.unlock()).gitSendEmail, true);
+  assert.equal((await post('/api/connect/git', {}, { 'X-CSRF-Token': '' })).status, 403);
+  assert.equal((await post('/api/connect/git')).status, 200);
+  const status = await f.status();
+  assert.equal(status.provider, 'git');
+  assert.equal(status.from, gitSendEmail.from);
+  assert.equal(sent.length, 0); // Connecting never sends an authentication probe.
+  assert.equal((await f.request('/api/lore/threads/' + archive.id + '/mbox')).status, 200);
+  for (const path of ['/api/labels', '/api/threads', '/api/drafts']) assert.equal((await f.request(path)).status, 405);
+  assert.equal((await post('/api/drafts')).status, 405);
+  const input = { to: 'list@example.org', cc: 'reviewer@example.org', subject: 'Re: Thread',
+    body: 'Café\n+\tpatch  \n', inReplyTo: '<root@example.org>', references: '<root@example.org>', sendKey: 'git-send-only-reply-1' };
+  for (const extra of [{ bcc: 'private@example.org' }, { draftId: 'gmail-draft' }]) assert.equal((await post('/api/send', { ...input, ...extra })).status, 400);
+  const result = await Promise.all([post('/api/send', input), post('/api/send', input)]);
+  assert.deepEqual(result.map(response => response.status), [200, 200]);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /From: "Patch Author" <author@example.org>/);
+  assert.match(sent[0], /In-Reply-To: <root@example.org>/);
+  assert.ok(sent[0].endsWith('Café\r\n+\tpatch  \r\n'));
+  assert.equal((await post('/api/send', { ...input, body: 'changed' })).status, 409);
+  await post('/api/lock'); await f.status();
+  assert.equal((await post('/api/send', { ...input, sendKey: 'git-send-only-reply-2' })).status, 401);
+  assert.equal((await f.unlock()).provider, 'git');
+  f.config.gitSendEmail = { ...gitSendEmail, email: 'changed@example.org' };
+  assert.equal((await f.status()).connected, false);
+  assert.equal((await post('/api/send', { ...input, sendKey: 'git-send-only-reply-2' })).status, 401);
+  assert.equal(sent.length, 1);
+});
+
+test('Git patch series sends only the reviewed snapshot and retains uncertain failures without retries', async t => {
+  const attempts = [];
+  const f = await fixture(t, { config: { gitSendEmail: { from: 'Author <author@example.org>', email: 'author@example.org' } },
+    gitSender: async (config, raw) => { attempts.push(raw); throw Object.assign(new Error('Delivery uncertain; inspect Sent.'), { status: 502 }); } });
+  const file = join(f.dir, 'patch.eml');
+  await writeFile(file, 'From: Author <author@example.org>\nTo: list@example.org\nSubject: [PATCH] change\n\ndiff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+\tpatch  \n');
+  const post = (route, body) => f.request('/api/patch-series/' + route, { method: 'POST', body });
+  await f.unlock();
+  await f.request('/api/connect/git', { method: 'POST', body: {} }); await f.status();
+  const loaded = await (await post('load', { path: file })).json();
+  const input = { id: loaded.id, messages: loaded.messages.map(({ to, cc, subject, body }) => ({ to, cc, subject, body })) };
+  const stale = await (await post('preview', input)).json();
+  input.messages[0].body += '\nReviewed edit\n';
+  const preview = await (await post('preview', input)).json();
+  assert.equal((await post('send', { id: stale.id })).status, 409);
+  const responses = await Promise.all([post('send', { id: preview.id }), post('send', { id: preview.id })]);
+  assert.deepEqual(responses.map(response => response.status), [502, 502]);
+  assert.deepEqual(attempts, [preview.messages.map(message => message.raw)]);
+  assert.equal((await post('preview', input)).status, 409);
 });
 
 test('b4 relay signs and submits reviewed plain mail without a Gmail connection', { skip: process.platform === 'win32' }, async t => {
@@ -196,7 +263,7 @@ test('password gates configured mail, rotates cookies, and revokes private acces
   assert.equal(reads, 0);
   assert.equal((await write('/api/unlock', { password }, { Origin: 'https://elsewhere.example' })).status, 403);
   assert.equal((await write('/api/unlock', { password: 'wrong' })).status, 401);
-  for (const path of ['/api/connect/imap', '/api/connect/b4']) assert.equal((await write(path, {})).status, 403);
+  for (const path of ['/api/connect/imap', '/api/connect/b4', '/api/connect/git']) assert.equal((await write(path, {})).status, 403);
   for (const path of ['/api/send', '/api/drafts', '/api/patch-series/load']) assert.equal((await write(path, {})).status, 401);
   assert.equal((await f.request('/auth/start', { redirect: 'manual' })).status, 403);
   assert.equal(connections, 0);
@@ -219,13 +286,14 @@ test('password gates configured mail, rotates cookies, and revokes private acces
 
 test('unconfigured and demo-only listeners cannot unlock or read private settings', async t => {
   for (const [access, config] of [['setup', { passwordVerifier: null }], ['demo-only', { demoOnly: true }]]) {
-    const f = await fixture(t, { config: { ...config, b4Relay: { email: 'private@example.org' } },
+    const f = await fixture(t, { config: { ...config, b4Relay: { email: 'private@example.org' }, gitSendEmail: { email: 'private@example.org' } },
       mailConfigLoader: () => assert.fail('Public or locked access loaded private settings.') });
     assert.equal((await f.status()).access, access);
     assert.equal((await f.request('/api/unlock', { method: 'POST', body: { password } })).status, 403);
     await f.demo();
     assert.equal((await f.status()).access, access);
     assert.equal((await f.request('/api/connect/b4', { method: 'POST', body: {} })).status, 403);
+    assert.equal((await f.request('/api/connect/git', { method: 'POST', body: {} })).status, 403);
     assert.equal((await f.request('/api/threads')).status, 200);
     if (config.demoOnly) assert.match(f.cookie, /^plainpost_demo=/);
   }

@@ -42,13 +42,14 @@ function relativeDate(value) {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 function modal(id) { if (!$(id).open) $(id).showModal(); }
-function usingRelay() { return state.status.provider === 'b4'; }
+function sendOnly() { return ['b4', 'git'].includes(state.status.provider); }
+function outgoingName() { return state.status.provider === 'git' ? 'git send-email' : 'b4 relay'; }
 function showMailSettings() {
   const access = state.status.access;
   if (access === 'unlocked') { modal('#settings-dialog'); return; }
   $('#access-message').textContent = {
     setup: 'On the Plainpost host, run npm run password:set with the service’s DATA_DIR, then restart Plainpost.',
-    'demo-only': 'This site offers public lore and the demo mailbox. Open the private localhost instance for Gmail or live b4 relay.',
+    'demo-only': 'This site offers public lore and the demo mailbox. Open the private localhost instance for live mail.',
     locked: 'Enter the password set on the Plainpost host. This password is separate from your Gmail credentials.'
   }[access] || '';
   $('#unlock-form').hidden = access !== 'locked';
@@ -66,14 +67,15 @@ function requireConnection() {
 async function refreshStatus() {
   state.status = await api('/api/status');
   const demo = state.status.provider === 'demo';
-  const relay = usingRelay();
+  const relay = sendOnly();
   const unlocked = state.status.access === 'unlocked';
   const publicDemo = state.status.access === 'demo-only';
   for (const id of ['#folders', '#search-form', '#compose-bcc-field', '#save-draft']) $(id).hidden = relay;
   renderLists();
   $('#mailbox-index').hidden = relay || state.thread?.source === 'lore';
   $('#compose-bcc').disabled = relay;
-  $('#b4-connect').disabled = !state.status.b4Relay || relay;
+  $('#b4-connect').disabled = !state.status.b4Relay || state.status.provider === 'b4';
+  $('#git-connect').disabled = !state.status.gitSendEmail || state.status.provider === 'git';
   $('#b4-setup').hidden = state.status.b4Relay;
   for (const id of ['#connect-button', '#demo-connect']) $(id).hidden = publicDemo;
   $('#lock-button').hidden = !unlocked;
@@ -85,9 +87,9 @@ async function refreshStatus() {
   }
   $('#demo-connect').textContent = connectLabel;
   if (relay && state.thread?.source !== 'lore') {
-    $('#view-title').firstChild.textContent = 'b4 relay ';
+    $('#view-title').firstChild.textContent = outgoingName() + ' ';
     $('#thread-count').textContent = '';
-    $('#breadcrumb-folder').textContent = 'b4 relay';
+    $('#breadcrumb-folder').textContent = outgoingName();
     $('#view-eyebrow').textContent = 'OUTGOING MAIL';
     renderReaderEmpty('Ready to compose.', 'Compose a submission or fetch a public lore thread.');
   }
@@ -96,9 +98,9 @@ async function refreshStatus() {
   $('#demo-banner').hidden = !demo;
   $('#compose-button').disabled = !state.status.connected;
   $('#disconnect-button').hidden = !state.status.connected;
-  $('#connect-button').textContent = ['gmail', 'imap'].includes(state.status.provider) ? 'Gmail connected ✓' : relay ? 'b4 relay connected' : connectLabel;
-  $('#account-name').textContent = demo ? 'Demo mailbox' : relay ? 'b4 relay' : state.status.connected ? 'Gmail connected' : 'Local mailbox';
-  $('#account-email').textContent = state.status.email || (state.status.b4Relay ? 'b4 relay available' : state.status.mail.configured ? 'Home configuration ready' : unlocked ? 'Gmail setup required' : publicDemo ? 'Public lore and demo' : 'Private mail locked');
+  $('#connect-button').textContent = ['gmail', 'imap'].includes(state.status.provider) ? 'Gmail connected ✓' : relay ? outgoingName() + ' connected' : connectLabel;
+  $('#account-name').textContent = demo ? 'Demo mailbox' : relay ? outgoingName() : state.status.connected ? 'Gmail connected' : 'Local mailbox';
+  $('#account-email').textContent = state.status.email || (state.status.gitSendEmail ? 'git send-email available' : state.status.b4Relay ? 'b4 relay available' : state.status.mail.configured ? 'Home configuration ready' : unlocked ? 'Mail setup required' : publicDemo ? 'Public lore and demo' : 'Private mail locked');
   $('#avatar').textContent = state.status.connected ? state.status.email[0].toUpperCase() : '@';
   $('#redirect-uri').textContent = `${state.status.appUrl}/auth/callback`;
   $('#mail-config-path').textContent = state.status.mail.path;
@@ -106,13 +108,13 @@ async function refreshStatus() {
   $('#settings-connect').textContent = 'Reload config & connect';
   $('#oauth-connect').disabled = !state.status.configured;
   $('#settings-demo').hidden = demo;
-  $('#connection-description').textContent = relay ? 'Sending via b4 relay as ' + state.status.email + '.' : state.status.connected && !demo ? `Connected as ${state.status.email} via ${state.status.provider === 'imap' ? 'IMAP + SMTP' : 'OAuth'}.` : 'Connect like Mutt: Gmail IMAP for reading, SMTP for sending, and a private app password in your home directory. No Google Cloud project is needed.';
-  statusText(demo ? 'Demo ready · no external mail' : relay ? 'b4 relay · ready to compose' : state.status.connected ? 'Gmail connected · ready' : state.status.b4Relay ? 'b4 relay available · public lore available' : state.status.mail.configured ? 'Ready to connect using home config' : unlocked ? 'Gmail setup required · public lore available' : publicDemo ? 'Public lore and demo available' : 'Private mail locked · public lore available');
+  $('#connection-description').textContent = relay ? 'Sending via ' + outgoingName() + ' as ' + state.status.email + '.' : state.status.connected && !demo ? `Connected as ${state.status.email} via ${state.status.provider === 'imap' ? 'IMAP + SMTP' : 'OAuth'}.` : 'Use git send-email for outgoing mail only, or connect Gmail IMAP/SMTP for a full mailbox.';
+  statusText(demo ? 'Demo ready · no external mail' : relay ? outgoingName() + ' · ready to compose' : state.status.connected ? 'Gmail connected · ready' : state.status.gitSendEmail ? 'git send-email available · public lore available' : state.status.b4Relay ? 'b4 relay available · public lore available' : state.status.mail.configured ? 'Ready to connect using home config' : unlocked ? 'Mail setup required · public lore available' : publicDemo ? 'Public lore and demo available' : 'Private mail locked · public lore available');
 }
 async function connect(reload = false) {
   await refreshStatus();
   if (state.status.access !== 'unlocked') { showMailSettings(); return; }
-  if (!reload && (state.status.b4Relay || (state.status.connected && state.status.provider !== 'demo'))) { modal('#settings-dialog'); return; }
+  if (!reload && (state.status.gitSendEmail || state.status.b4Relay || (state.status.connected && state.status.provider !== 'demo'))) { modal('#settings-dialog'); return; }
   if (!state.status.mail.configured) { modal('#settings-dialog'); return; }
   const button = $('#settings-connect'); button.disabled = true;
   statusText('Checking Gmail IMAP and SMTP login…');
@@ -123,11 +125,11 @@ async function connect(reload = false) {
   } catch (error) { modal('#settings-dialog'); $('#mail-config-error').textContent = error.message; throw error; }
   finally { button.disabled = false; }
 }
-async function connectRelay() {
-  const button = $('#b4-connect');
+async function connectRelay(provider = 'b4') {
+  const button = $(provider === 'git' ? '#git-connect' : '#b4-connect');
   button.disabled = true;
   try {
-    await api('/api/connect/b4', { method: 'POST', body: '{}' });
+    await api('/api/connect/' + provider, { method: 'POST', body: '{}' });
   } catch (error) { button.disabled = false; throw error; }
   if (state.thread?.source !== 'lore') {
     ++state.listVersion;
@@ -159,7 +161,7 @@ function renderLists() {
     const link = list.url
       ? `<a href="${escape(list.url)}" target="_blank" rel="noopener noreferrer">${name}</a>`
       : `<button type="button" data-edit-list="${i}" title="Add an archive URL for ${name}">${name}</button>`;
-    const filter = state.status.connected && !usingRelay() && list.address
+    const filter = state.status.connected && !sendOnly() && list.address
       ? `<button type="button" class="list-filter" data-list-index="${i}" aria-pressed="${state.list === list}" aria-label="Filter mailbox by ${name}">mail</button>` : '';
     return `<div class="list-item">${link}${filter}<button type="button" class="remove-list" data-remove-list="${i}" aria-label="Remove ${name}">×</button></div>`;
   }).join('');
@@ -193,7 +195,7 @@ function mailboxQuery() {
   return query + (state.unread ? ' is:unread' : '');
 }
 async function loadMailbox(reset = true) {
-  if (usingRelay() || !requireConnection()) return;
+  if (sendOnly() || !requireConnection()) return;
   $('#mailbox-index').hidden = false;
   history.replaceState(null, '', '/');
   if (reset) { state.page = 0; state.pageTokens = ['']; }
@@ -337,7 +339,7 @@ const patchSeries = mountPatchSeries({
 on('#patch-series-button', 'click', async () => {
   await initialStatus;
   const demo = state.status.provider === 'demo';
-  if (demo || usingRelay()) patchSeries.open(demo);
+  if (demo || sendOnly()) patchSeries.open(demo, state.status.provider === 'git');
   else showMailSettings();
 });
 
@@ -397,7 +399,7 @@ function composeBusy(busy) {
   for (const selector of ['#save-draft', '#review-send', '#discard-draft', '#close-compose', '#confirm-send']) $(selector).disabled = busy;
   for (const element of document.querySelectorAll('#compose-form input, #compose-form select, .compose-tools button, #send-dialog [data-close]')) element.disabled = busy;
   composeEditor.setOption('readOnly', busy);
-  $('#compose-bcc').disabled = busy || usingRelay();
+  $('#compose-bcc').disabled = busy || sendOnly();
 }
 function composerValid() {
   if (!$('#compose-form').reportValidity()) return false;
@@ -407,7 +409,7 @@ function composerValid() {
   return false;
 }
 async function saveDraft() {
-  if (state.composeBusy || usingRelay()) return;
+  if (state.composeBusy || sendOnly()) return;
   if (!composerValid()) return;
   composeBusy(true);
   try {
@@ -424,12 +426,12 @@ function reviewSend(event) {
   const input = readComposer();
   state.sendKey ||= crypto.randomUUID();
   state.reviewedMessage = { ...input, sendKey: state.sendKey };
-  $('#send-title').textContent = state.status.provider === 'demo' ? 'Send to the demo mailbox?' : usingRelay() ? 'Send through b4 relay?' : 'Ready to send?';
+  $('#send-title').textContent = state.status.provider === 'demo' ? 'Send to the demo mailbox?' : sendOnly() ? 'Send through ' + outgoingName() + '?' : 'Ready to send?';
   $('#send-details').innerHTML = ['to', 'cc', 'bcc', 'subject'].filter(key => input[key]).map(key => `<div class="send-detail"><span>${escape(key)}</span><strong>${escape(input[key])}</strong></div>`).join('');
   $('#send-preview').textContent = input.body;
   const patch = /^diff --git/m.test(input.body);
   const signoff = /^Signed-off-by:/m.test(input.body);
-  $('#send-note').textContent = state.status.provider === 'demo' ? 'This creates a sample message only. No mail leaves your machine.' : `${patch && !signoff ? 'This patch has no Signed-off-by trailer. Check the contribution requirements before sending. ' : ''}Sending as ${state.status.from || state.status.email}. Plain text, UTF-8, original spacing. ${input.inReplyTo ? 'Threading headers are included.' : ''}` + (usingRelay() ? ' The relay may publish the message and apply its own submission rules.' : '');
+  $('#send-note').textContent = state.status.provider === 'demo' ? 'This creates a sample message only. No mail leaves your machine.' : `${patch && !signoff ? 'This patch has no Signed-off-by trailer. Check the contribution requirements before sending. ' : ''}Sending as ${state.status.from || state.status.email}. Plain text, UTF-8, original spacing. ${input.inReplyTo ? 'Threading headers are included.' : ''}` + (state.status.provider === 'b4' ? ' The relay may publish the message and apply its own submission rules.' : '');
   modal('#send-dialog');
 }
 async function sendMessage() {
@@ -438,14 +440,15 @@ async function sendMessage() {
   try {
     const result = await api('/api/send', { method: 'POST', body: JSON.stringify(state.reviewedMessage) });
     $('#send-dialog').close(); $('#compose-dialog').close(); sessionStorage.removeItem(draftStorageKey()); state.compose = null;
-    toast(result.warning || (state.status.provider === 'demo' ? 'Message sent inside the demo mailbox.' : usingRelay() ? 'Message accepted by the b4 relay.' : 'Plain-text message sent through Gmail.'), !!result.warning);
-    if (!usingRelay()) await loadMailbox(false);
+    toast(result.warning || (state.status.provider === 'demo' ? 'Message sent inside the demo mailbox.' : sendOnly() ? 'Message sent through ' + outgoingName() + '.' : 'Plain-text message sent through Gmail.'), !!result.warning);
+    if (!sendOnly()) await loadMailbox(false);
   } finally { composeBusy(false); $('#confirm-send').textContent = 'Send message ↗'; }
 }
 
 for (const button of document.querySelectorAll('[data-close]')) on(button, 'click', () => $(`#${button.dataset.close}`).close());
 for (const id of ['#connect-button', '#welcome-connect', '#demo-connect']) on(id, 'click', () => connect());
-on('#b4-connect', 'click', connectRelay);
+on('#b4-connect', 'click', () => connectRelay());
+on('#git-connect', 'click', () => connectRelay('git'));
 on('#b4-setup-info', 'click', () => modal('#b4-setup-dialog'));
 on('#settings-connect', 'click', () => connect(true));
 on('#oauth-connect', 'click', () => window.location.assign('/auth/start'));
@@ -474,7 +477,7 @@ on('#unlock-form', 'submit', async event => {
     }
     $('#access-dialog').close();
     if (!state.status.connected) showMailSettings();
-    else if (!usingRelay() && state.thread?.source !== 'lore') await loadMailbox();
+    else if (!sendOnly() && state.thread?.source !== 'lore') await loadMailbox();
   } catch (error) {
     $('#access-error').textContent = error.message;
     $('#access-password').focus();
@@ -505,7 +508,7 @@ on('#lists', 'click', async event => {
     const active = state.list === removed;
     if (active) state.list = null;
     saveLists();
-    if (active && state.status.connected && !usingRelay() && state.thread?.source !== 'lore') await loadMailbox();
+    if (active && state.status.connected && !sendOnly() && state.thread?.source !== 'lore') await loadMailbox();
     return;
   }
   const button = event.target.closest('[data-list-index]');
@@ -556,7 +559,7 @@ on('#save-draft', 'click', saveDraft);
 on('#close-compose', 'click', () => { if (!state.composeBusy) { updateComposeStats(); $('#compose-dialog').close(); toast('Draft kept in this browser tab. Press c to resume.'); } });
 on('#compose-dialog', 'cancel', event => { if (state.composeBusy) event.preventDefault(); else updateComposeStats(); });
 on('#send-dialog', 'cancel', event => { if (state.composeBusy) event.preventDefault(); });
-on('#discard-draft', 'click', () => { if (state.composeBusy) return; sessionStorage.removeItem(draftStorageKey()); $('#compose-dialog').close(); state.compose = null; toast(state.status.provider === 'demo' ? 'Local draft discarded. Previously saved demo drafts stay in the demo mailbox.' : usingRelay() ? 'Local draft discarded.' : 'Local draft discarded. Previously saved Gmail drafts stay in Gmail.'); });
+on('#discard-draft', 'click', () => { if (state.composeBusy) return; sessionStorage.removeItem(draftStorageKey()); $('#compose-dialog').close(); state.compose = null; toast(state.status.provider === 'demo' ? 'Local draft discarded. Previously saved demo drafts stay in the demo mailbox.' : sendOnly() ? 'Local draft discarded.' : 'Local draft discarded. Previously saved Gmail drafts stay in Gmail.'); });
 on('#confirm-send', 'click', sendMessage);
 on('#add-signoff', 'click', () => {
   const name = nameOf(state.status.email).split('@')[0];
@@ -580,12 +583,12 @@ on('#patch-file', 'change', async event => {
 on(document, 'keydown', event => {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.target.closest('input, textarea, select, [contenteditable=true]') || document.querySelector('dialog[open]')) return;
   if (event.key === '?') { event.preventDefault(); modal('#help-dialog'); return; }
-  if (event.key === '/' && !usingRelay()) { event.preventDefault(); $('#search').focus(); return; }
+  if (event.key === '/' && !sendOnly()) { event.preventDefault(); $('#search').focus(); return; }
   if (event.key === 'c') { event.preventDefault(); openComposer(); return; }
   if (event.key === 'Escape') { $('#workspace').classList.remove('reader-open'); if (state.query) { state.query = ''; $('#search').value = ''; return loadMailbox(); } }
   if (['[', ']'].includes(event.key) && state.thread) { event.preventDefault(); const ordered = threadTree(state.thread.messages).filter(r => r.node.message).map(r => r.node.message); const index = ordered.findIndex(m => m.id === state.activeMessageId); showMessage(ordered[Math.max(0, Math.min(ordered.length - 1, index + (event.key === ']' ? 1 : -1)))].id); return; }
   if ((event.key === 'r' || event.key === 'R') && state.thread) { event.preventDefault(); reply(undefined, event.key === 'R'); return; }
-  if (!state.status.connected || usingRelay() || state.loading || state.thread?.source === 'lore') return;
+  if (!state.status.connected || sendOnly() || state.loading || state.thread?.source === 'lore') return;
   if (['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
     event.preventDefault(); const index = Math.max(0, state.threads.findIndex(t => t.id === state.selectedId)); const next = Math.min(state.threads.length - 1, Math.max(0, index + (['j', 'ArrowDown'].includes(event.key) ? 1 : -1))); return selectThread(state.threads[next]?.id);
   }
@@ -605,6 +608,6 @@ async function initialize() {
   }
   const lore = new URLSearchParams(location.search).get('lore');
   if (lore) await importLore(lore, true);
-  else if (state.status.connected && !usingRelay()) await loadMailbox();
+  else if (state.status.connected && !sendOnly()) await loadMailbox();
 }
 initialize().catch(error => toast(error.message, true));

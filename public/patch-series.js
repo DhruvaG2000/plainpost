@@ -7,7 +7,8 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
   const selector = $('#series-message'), send = $('#confirm-series');
   const editStatus = $('#series-edit-status'), sendStatus = $('#series-send-status');
   const draftFields = ['to', 'cc', 'subject'];
-  let demo = false;
+  let demo = false, git = false;
+  const transport = () => git ? 'git send-email' : 'b4 relay';
   let draft = null, preview = null, selected = 0, busy = false, attempted = false;
   const editor = mountComposer($('#series-body'), {
     change: () => { if (draft) draft.messages[selected].body = editor.getValue(); },
@@ -56,7 +57,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
   }
 
   function renderPreview(messages) {
-    $('#series-preview-title').textContent = `Review ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} for ${demo ? 'the demo mailbox' : 'b4 relay'}`;
+    $('#series-preview-title').textContent = `Review ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} for ${demo ? 'the demo mailbox' : transport()}`;
     $('#series-preview').innerHTML = messages.map((message, i) => {
       const boundary = message.raw.indexOf('\n\n');
       const headers = message.raw.slice(0, boundary);
@@ -114,7 +115,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
         method: 'POST', body: JSON.stringify({ id: draft.id, messages })
       });
       renderPreview(preview.messages);
-      send.textContent = demo ? 'Send series in demo' : `Send ${preview.messages.length === 1 ? 'message' : 'series'} through b4 relay`;
+      send.textContent = demo ? 'Send series in demo' : `Send ${preview.messages.length === 1 ? 'message' : 'series'} through ${transport()}`;
       status(editStatus, '');
       status(sendStatus, '');
       $('#back-to-patches').textContent = 'Keep editing';
@@ -124,7 +125,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
 
   send.addEventListener('click', () => {
     if (!preview || attempted) return;
-    run(sendStatus, demo ? 'Sending to the demo mailbox…' : 'Signing and submitting the reviewed messages…', async () => {
+    run(sendStatus, demo ? 'Sending to the demo mailbox…' : 'Sending the reviewed messages through ' + transport() + '…', async () => {
       attempted = true;
       const result = await api('/api/patch-series/send', {
         method: 'POST', body: JSON.stringify({ id: preview.id })
@@ -148,9 +149,9 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         link.textContent = 'Find on lore';
-        status(sendStatus, `Relay accepted ${result.count} ${result.count === 1 ? 'message' : 'messages'}. `);
+        status(sendStatus, `${transport()} accepted ${result.count} ${result.count === 1 ? 'message' : 'messages'}. `);
         sendStatus.append(link);
-        status(editStatus, 'Relay submission accepted. Load a patch file or directory to start a new draft.');
+        status(editStatus, 'Submission accepted. Load a patch file or directory to start a new draft.');
       }
       $('#back-to-patches').textContent = 'Done';
     }).then(() => {
@@ -169,10 +170,11 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
     button.addEventListener('click', () => previewDialog.close());
   }
   return {
-    open(demoMode) {
+    open(demoMode, gitMode = false) {
       if (dialog.open) return;
-      if (demo !== demoMode) {
+      if (demo !== demoMode || git !== gitMode) {
         demo = demoMode;
+        git = gitMode;
         draft = null;
         preview = null;
         attempted = false;
@@ -182,10 +184,12 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
       }
       loadForm.hidden = demo;
       $('#series-demo-load').hidden = !demo;
-      $('#patch-series-title').textContent = demo ? 'Draft patches in the demo' : 'Draft patches for b4 relay';
+      $('#series-load .muted').hidden = demo || git;
+      $('#patch-series-title').textContent = demo ? 'Draft patches in the demo' : 'Draft patches for ' + transport();
       $('#series-preview-note').textContent = demo
         ? 'These messages will be saved together in Demo Sent.'
-        : 'Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.';
+        : git ? 'Git sends these reviewed messages using host-side SMTP authentication. A failed series may have been partially delivered; check before retrying.'
+          : 'Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.';
       dialog.showModal();
       editor.refresh();
     }
