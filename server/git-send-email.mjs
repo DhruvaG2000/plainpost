@@ -19,7 +19,7 @@ function runGit(args, options = {}) {
 export async function loadGitSendEmailConfig(env, { run = runGit } = {}) {
   if (env.GIT_SEND_EMAIL !== '1') return null;
   const get = async key => {
-    try { return await run(['config', '--global', '--get', key]); }
+    try { return await run(['config', '--global', '--includes', '--get', key]); }
     catch (error) { if (error.code === 1) return ''; throw new Error('Could not read global Git send-email settings. Check Git is installed.'); }
   };
   let from = await get('sendemail.from');
