@@ -55,7 +55,7 @@ function parsePatch(source, filename) {
     return { subject: '[PATCH] ' + basename(filename, extname(filename)), body: normalized, to: '', cc: '', author: '', filename };
   }
   if (!subject || boundary < 0) throw new AppError('Patch email is missing its Subject header or body.');
-  if (get('bcc')) throw new AppError('Remove Bcc from patch emails before using the relay.');
+  if (get('bcc')) throw new AppError('Remove Bcc from patch emails before using a send-only transport.');
   const mime = plainMime(Buffer.from(normalized));
   if (mime.attachments.length || mime.bodies.length !== 1) throw new AppError('Use a single inline text/plain patch or cover letter.');
   const body = mime.bodies[0].replace(/\r\n|\r/g, '\n');

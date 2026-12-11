@@ -5,6 +5,7 @@ import { loadPasswordVerifier, readPrivateFile } from './access.mjs';
 import { Vault } from './vault.mjs';
 import { createApp } from './app.mjs';
 import { loadB4RelayConfig } from './b4-relay.mjs';
+import { loadGitSendEmailConfig } from './git-send-email.mjs';
 
 if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Plainpost requires Node.js 22 or newer.');
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -30,7 +31,8 @@ if (demoOrigin || process.env.PLAINPOST_DEMO_PORT) {
 const vault = await new Vault(resolve(root, process.env.DATA_DIR || 'data')).init();
 const config = {
   appUrl, clientId: process.env.GOOGLE_CLIENT_ID || '', clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
-  b4Relay: loadB4RelayConfig(process.env), passwordVerifier: await loadPasswordVerifier(vault.dir)
+  b4Relay: loadB4RelayConfig(process.env), gitSendEmail: await loadGitSendEmailConfig(process.env),
+  passwordVerifier: await loadPasswordVerifier(vault.dir)
 };
 const privateServer = await createApp(config, vault);
 const listeners = [privateServer];

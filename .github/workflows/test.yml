@@ -19,6 +19,11 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: npm ci --ignore-scripts
+      - name: Install Git SMTP integration test dependency
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-email
       - run: node --test
       - run: node scripts/smoke.mjs
       - name: Linux launcher and boot service
