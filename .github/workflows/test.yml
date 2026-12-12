@@ -23,7 +23,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y git-email
+          # Hosted runners can ship a newer PPA Git than Ubuntu's git-email.
+          # Keep all three packages at the available git-email version.
+          git_version=$(apt-cache policy git-email | awk '/Candidate:/ {print $2}')
+          sudo apt-get install -y --allow-downgrades \
+            "git=$git_version" "git-man=$git_version" "git-email=$git_version"
       - run: node --test
       - run: node scripts/smoke.mjs
       - name: Linux launcher and boot service
