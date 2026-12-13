@@ -195,7 +195,7 @@ test('host folder access is opt-in and unavailable on the public demo listener',
   for (const config of [{}, { hostFiles: true, demoOnly: true }]) {
     const f = await fixture(t, { config });
     assert.equal((await f.status()).hostFiles, false);
-    for (const path of ['/api/host/directories', '/api/lore/threads/placeholder/save']) {
+    for (const path of ['/api/host/directories', '/api/lore/threads/placeholder/save', '/api/patch-series/import']) {
       assert.equal((await f.request(path, { method: 'POST', body: { path: f.dir } })).status, 403);
     }
   }
@@ -622,4 +622,48 @@ test('b4 patch import accepts a git format-patch stdout file', async t => {
   assert.deepEqual((await loadPatchSeries(path)).map(item => item.sequence.number), [1, 2]);
   await writeFile(path, message(1) + message(1));
   await assert.rejects(loadPatchSeries(path), /missing or duplicate patch numbers/);
+});
+
+test('anonymous host import survives unlock and transport changes with a fresh recipient review', { skip: process.platform !== 'linux' }, async t => {
+  const gitSendEmail = { from: 'Git Author <author@example.org>', email: 'author@example.org' };
+  const b4Relay = { from: 'Relay Author <author@example.org>', email: 'author@example.org' };
+  const sent = [];
+  const f = await fixture(t, { config: { hostFiles: true, gitSendEmail, b4Relay }, gitSender: async (_settings, raws) => {
+    sent.push(...raws);
+    return { ok: true };
+  } });
+  const cover = '[PATCH 0/1] Cover letter', patch = '[PATCH 1/1] Change text';
+  const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
+  const source = (subject, body, headers) => `From: Author <author@example.org>\nSubject: ${subject}\n${headers}\n\n${body}`;
+  await writeFile(join(f.dir, 'cover.patch'), source(cover, 'Series description\n', 'To: list@example.org\nCc: doc@example.org'));
+  await writeFile(join(f.dir, 'change.patch'), source(patch,
+    `Signed-off-by: Author <author@example.org>\nSigned-off-by: AUTHOR@example.org\n---\n${diff}\nSigned-off-by: diff-only@example.org\n`,
+    'To: patch@example.org\nCc: LIST@example.org'));
+  const post = (path, body = {}, headers = {}) => f.request(path, { method: 'POST', body, headers });
+  const route = '/api/patch-series/';
+  const input = { path: f.dir };
+  assert.equal((await f.status()).provider, 'anonymous');
+  assert.equal((await post(route + 'import', input, { 'X-CSRF-Token': '' })).status, 403);
+  const { id, messages, signoffs } = await (await post(route + 'import', input)).json();
+  assert.deepEqual(signoffs, ['author@example.org']);
+  assert.deepEqual(messages.map(message => message.subject), [cover, patch]);
+  const edits = [
+    { ...messages[0], subject: `${cover}, edited` },
+    { ...messages[1], to: 'patch@example.org, LIST@example.org', cc: 'list@example.org, doc@example.org, author@example.org' }
+  ];
+  assert.equal((await post(route + 'preview', { id, messages: edits })).status, 401);
+  await f.unlock();
+  assert.equal((await post('/api/connect/b4')).status, 200);
+  await f.status();
+  const before = await (await post(route + 'preview', { id, messages: edits })).json();
+  assert.match(before.messages[0].raw, /From: "Relay Author"/);
+  assert.equal((await post('/api/connect/git')).status, 200);
+  await f.status();
+  assert.equal((await post(route + 'send', { id: before.id })).status, 409);
+  const reviewed = await (await post(route + 'preview', { id, messages: edits })).json();
+  assert.deepEqual(reviewed.commonRecipients, { to: ['list@example.org'], cc: ['doc@example.org'] });
+  assert.match(reviewed.messages[0].raw, /From: "Git Author".*\nTo: list@example.org\nCc: doc@example.org\nSubject: \[PATCH 0\/1\] Cover letter, edited/);
+  assert.match(reviewed.messages[1].raw, /To: patch@example.org,\n LIST@example.org\nCc: doc@example.org,\n author@example.org\n/);
+  assert.deepEqual(await (await post(route + 'send', { id: reviewed.id })).json(), { ok: true, count: 2 });
+  assert.deepEqual(sent, reviewed.messages.map(message => message.raw));
 });

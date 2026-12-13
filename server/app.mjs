@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
-import { AppError, buildRawMail, toMbox } from './mail.mjs';
+import { addresses, AppError, buildRawMail, toMbox } from './mail.mjs';
 import { Gmail, GMAIL_SCOPE, exchangeToken, googleRequest } from './gmail.mjs';
 import { DemoMailbox, demoPatchSeries } from './demo.mjs';
 import { fetchLore } from './lore.mjs';
 import { loadMailConfig, publicMailConfig } from './mail-config.mjs';
 import { ImapMailbox } from './imap.mjs';
-import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES } from './patch-series.mjs';
+import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES, signoffAddresses } from './patch-series.mjs';
 import { sendViaB4Relay } from './b4-relay.mjs';
 import { checkPassword } from './access.mjs';
 import { sendViaGit } from './git-send-email.mjs';
@@ -62,7 +62,8 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
     unlocks.delete(id);
   }
   function setCookie(res, token) { res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${config.appUrl.startsWith('https:') ? '; Secure' : ''}`); }
-  async function newSession(res, oldId, provider = 'anonymous', email = '', unlockedUntil = unlocks.get(oldId)) {
+  async function newSession(res, oldId, provider = 'anonymous', email = '', unlockedUntil = unlocks.get(oldId), keepDraft = false) {
+    const draft = keepDraft && vault.data.sessions[oldId]?.provider !== 'demo' && patchDrafts.get(oldId);
     if (oldId) discardSession(oldId);
     if (config.demoOnly) {
       for (const [id, session] of Object.entries(vault.data.sessions)) {
@@ -75,6 +76,10 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
     vault.data.sessions[id] = { provider, email, csrf: random(), expiresAt: Date.now() + 7 * 86400000 };
     if (provider === 'demo') demoMailboxes.set(id, new DemoMailbox());
     if (unlockedUntil > Date.now()) unlocks.set(id, unlockedUntil);
+    if (draft && !draft.attempt && draft.expiresAt > Date.now()) {
+      delete draft.preview;
+      patchDrafts.set(id, draft);
+    }
     await vault.save(); setCookie(res, token); return { id, session: vault.data.sessions[id] };
   }
   function transferArchives(oldId, id) {
@@ -84,6 +89,17 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         archives.set(id + key.slice(oldId.length), entry);
       }
     }
+  }
+  function getPatchDraft(id) {
+    for (const [key, draft] of patchDrafts) if (draft.expiresAt <= Date.now() && !draft.sending) patchDrafts.delete(key);
+    return patchDrafts.get(id);
+  }
+  function createPatchDraft(sessionId, messages) {
+    if (getPatchDraft(sessionId)?.sending) throw new AppError('Wait for the current submission.', 409);
+    if (!patchDrafts.has(sessionId) && patchDrafts.size >= 8) throw new AppError('Too many patch drafts are open. Try again later.', 503);
+    const id = random();
+    patchDrafts.set(sessionId, { id, messages, expiresAt: Date.now() + 3600000 });
+    return { id, messages, signoffs: signoffAddresses(messages) };
   }
   const json = (res, data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); };
   const redirect = (res, path) => { res.writeHead(303, { Location: path }); res.end(); };
@@ -144,7 +160,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           failedPasswords = 0;
           retryAfter = 0;
           const restore = privateProviders.has(session.provider);
-          const result = await newSession(res, sessionId, restore ? session.provider : 'anonymous', restore ? session.email : '', Date.now() + 8 * 3600000);
+          const result = await newSession(res, sessionId, restore ? session.provider : 'anonymous', restore ? session.email : '', Date.now() + 8 * 3600000, true);
           transferArchives(sessionId, result.id);
           return json(res, { ok: true });
         } finally { checkingPassword = false; }
@@ -175,7 +191,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         const provider = path.endsWith('/git') ? 'git' : 'b4';
         const settings = provider === 'git' ? config.gitSendEmail : config.b4Relay;
         if (!settings) throw new AppError('Configure ' + (provider === 'git' ? 'git send-email' : 'the b4 relay') + ' on the Plainpost server first.');
-        const result = await newSession(res, sessionId, provider, settings.email);
+        const result = await newSession(res, sessionId, provider, settings.email, unlocks.get(sessionId), true);
         transferArchives(sessionId, result.id);
         return json(res, { ok: true });
       }
@@ -183,6 +199,13 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         if (!hostFiles) throw new AppError('Host file access is disabled on this listener.', 403);
         const input = await body(req, 8192);
         return json(res, await browseDirectories(input.path));
+      }
+      if (path === '/api/patch-series/import' && req.method === 'POST') {
+        if (!hostFiles || session.provider === 'demo') throw new AppError('Host patch import is unavailable in this workspace.', 403);
+        const input = await body(req, 8192);
+        const messages = await loadPatchSeries(input.path);
+        if (vault.data.sessions[sessionId] !== session) throw new AppError('Your session changed. Reopen the patch composer.', 401);
+        return json(res, createPatchDraft(sessionId, messages));
       }
       if (path.startsWith('/api/lore/')) {
         if (!session) throw new AppError('Refresh Plainpost before importing a thread.', 401);
@@ -279,17 +302,12 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         } else mailbox = demo ? demoMailboxes.get(sessionId) : new Gmail(config, vault, session.email, fetcher);
         if (!mailbox) throw new AppError('Demo session expired. Open the demo again.', 401);
         if ((demo || sendOnly) && path.startsWith('/api/patch-series/') && req.method === 'POST') {
-          for (const [key, entry] of patchDrafts) if (entry.expiresAt < Date.now() && !entry.sending) patchDrafts.delete(key);
-          const draft = patchDrafts.get(sessionId);
+          const draft = getPatchDraft(sessionId);
           if (path === '/api/patch-series/load') {
             const input = await body(req);
             const messages = demo ? demoPatchSeries : await loadPatchSeries(input.path);
             if (vault.data.sessions[sessionId] !== session || (!demo && !isUnlocked(sessionId, session))) throw new AppError('Your session changed. Reopen the patch composer.', 401);
-            if (patchDrafts.get(sessionId)?.sending) throw new AppError('Wait for the current submission.', 409);
-            if (!patchDrafts.has(sessionId) && patchDrafts.size >= 8) throw new AppError('Too many patch drafts are open. Try again later.', 503);
-            const id = random();
-            patchDrafts.set(sessionId, { id, messages, expiresAt: Date.now() + 3600000 });
-            return json(res, { id, messages });
+            return json(res, createPatchDraft(sessionId, messages));
           }
           if (path === '/api/patch-series/preview') {
             const input = await body(req, MAX_SERIES_BYTES * 2 + 1024 * 1024);
@@ -302,7 +320,15 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
             const id = random();
             draft.preview = { id, raw: messages.map(message => message.raw) };
             draft.expiresAt = Date.now() + 3600000;
-            return json(res, { id, messages });
+            const recipients = messages.map(({ raw }) => {
+              const headers = raw.slice(0, raw.indexOf('\n\n')).replace(/\n[ \t]+/g, ' ');
+              return { to: addresses(headers.match(/^To: (.*)$/m)?.[1]), cc: addresses(headers.match(/^Cc: (.*)$/m)?.[1]) };
+            });
+            const commonRecipients = Object.fromEntries(['to', 'cc'].map(field => {
+              const all = recipients.map(row => new Set(row[field].map(({ email }) => email.toLowerCase())));
+              return [field, recipients[0][field].map(({ email }) => email).filter(email => all.every(set => set.has(email.toLowerCase())))];
+            }));
+            return json(res, { id, messages, commonRecipients });
           }
           if (path === '/api/patch-series/send') {
             const input = await body(req);

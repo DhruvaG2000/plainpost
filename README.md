@@ -155,10 +155,10 @@ The relay can send signed patches without a Gmail login or SMTP credentials in P
 
 ### Draft and send a patch series
 
-1. Choose **send patches**. Enter the path to a patch file, a directory of patch emails, or a mailbox produced by `git format-patch --stdout`. The path is on the Plainpost host. For a WSL server, use a Linux path such as `/home/you/linux/outgoing` or `~/linux/outgoing`.
+1. With `PLAINPOST_HOST_FILES=1` on Linux or WSL, choose **draft patches → Browse** to import and edit a local series without unlocking mail. You can also enter the path to a patch file, a directory of patch emails, or a mailbox produced by `git format-patch --stdout`. The path is on the Plainpost host, such as `~/linux/outgoing` on a WSL server. With host browsing disabled, **send patches** still accepts typed paths after connecting Git or b4.
 2. For the kernel.org relay, prepare the series with b4 and load the directory from `b4 send -o DIR`. Plainpost preserves the export's b4 tracking headers, message IDs, and threading. The endpoint requires a b4-prepared series and a recognized list in To or Cc. Other relays may accept ordinary format-patch messages or discussion replies. [b4 web submission requirements](https://b4.docs.kernel.org/en/latest/contributor/send.html)
-3. Review or edit each message's To, Cc, subject, and body. Add shared To or Cc recipients when they should receive every message. Plainpost orders numbered patches and the cover letter and checks for missing or duplicate patches.
-4. Select **Review patches** to inspect the outgoing messages, including every body, recipient, and threading header. **Keep editing** returns to the draft. **Send series through b4 relay** signs all reviewed messages and submits them together. The relay may rewrite the From header for delivery. After acceptance, **Find on lore** opens the first message's permalink.
+3. Edit the series-wide To/Cc taken from the cover letter, or add suggested `Signed-off-by` addresses. Each message also has its own To, Cc, subject, and body. Plainpost orders the messages, checks for missing or duplicate patches, and deduplicates recipients, with To taking precedence over Cc.
+4. Unlock and connect Git or b4 from the draft when ready. Select **Review patches** to inspect the recipients shared across the series and the exact headers and body of each message. **Keep editing** returns to the draft. Sending through b4 signs the reviewed messages and submits them together; the relay may rewrite the From header. After acceptance, **Find on lore** opens the first message's permalink.
 
 The server keeps loaded series and previews in session memory for up to an hour. Imports are limited to 100 messages and 8 MiB. Relay submissions may be archived publicly.
 

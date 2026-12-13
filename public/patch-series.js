@@ -1,13 +1,13 @@
 import { mountComposer } from './editor.js';
 
-export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
+export function mountPatchSeries({ api, styledBody, escape, viewDemoSent, openFolders, connectTransport }) {
   const $ = selector => document.querySelector(selector);
   const dialog = $('#patch-series-dialog'), previewDialog = $('#series-preview-dialog');
   const editForm = $('#series-edit'), loadForm = $('#series-load');
   const selector = $('#series-message'), send = $('#confirm-series');
   const editStatus = $('#series-edit-status'), sendStatus = $('#series-send-status');
   const draftFields = ['to', 'cc', 'subject'];
-  let demo = false, git = false;
+  let demo = false, git = false, ready = false, hostFiles = false;
   const transport = () => git ? 'git send-email' : 'b4 relay';
   let draft = null, preview = null, selected = 0, busy = false, attempted = false;
   const editor = mountComposer($('#series-body'), {
@@ -30,7 +30,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
     }
     editor.setOption('readOnly', busy);
     send.disabled = value || attempted;
-    editForm.querySelector('[type=submit]').disabled = value || attempted;
+    $('#review-series').disabled = value || attempted || !ready;
   }
 
   async function run(element, label, action) {
@@ -56,8 +56,10 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
     return [local.trim(), common.trim()].filter(Boolean).join(', ');
   }
 
-  function renderPreview(messages) {
+  function renderPreview({ messages, commonRecipients }) {
     $('#series-preview-title').textContent = `Review ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} for ${demo ? 'the demo mailbox' : transport()}`;
+    $('#series-common-recipients').textContent = ['to', 'cc'].filter(field => commonRecipients[field].length)
+      .map(field => `${field === 'to' ? 'To' : 'Cc'}: ${commonRecipients[field].join(', ')}`).join('\n') || 'None';
     $('#series-preview').innerHTML = messages.map((message, i) => {
       const boundary = message.raw.indexOf('\n\n');
       const headers = message.raw.slice(0, boundary);
@@ -72,28 +74,44 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
     }).join('');
   }
 
-  function loadDraft(input) {
-    run(editStatus, demo ? 'Loading sample patches…' : 'Reading local patches…', async () => {
-      draft = await api('/api/patch-series/load', {
-        method: 'POST', body: JSON.stringify(input)
-      });
-      preview = null;
-      attempted = false;
-      $('#series-to').value = '';
-      $('#series-cc').value = '';
-      selector.replaceChildren(...draft.messages.map(({ subject }, i) => new Option(subject, i)));
-      editForm.hidden = false;
-      showMessage(0);
-      const missing = draft.messages.some(message => !message.to.trim());
-      status(editStatus, missing ? 'Add a To address to any message without one, or enter a shared To address above.' : '');
+  async function loadDraft(path) {
+    const endpoint = hostFiles && !demo ? 'import' : 'load';
+    draft = await api('/api/patch-series/' + endpoint, {
+      method: 'POST', body: JSON.stringify({ path })
     });
+    preview = null;
+    attempted = false;
+    $('#series-path').value = path || '';
+    const cover = !demo && draft.messages[0].sequence?.number === 0 ? draft.messages[0] : null;
+    for (const field of ['to', 'cc']) {
+      $(`#series-${field}`).value = cover?.[field] || '';
+      if (cover) cover[field] = '';
+    }
+    const signoffs = $('#series-signoffs');
+    signoffs.replaceChildren(...draft.signoffs.map(email => new Option(email)));
+    $('#series-signoff-tools').hidden = !draft.signoffs.length;
+    selector.replaceChildren(...draft.messages.map(({ subject }, i) => new Option(subject, i)));
+    editForm.hidden = false;
+    showMessage(0);
+    const missing = !$('#series-to').value.trim() && draft.messages.some(message => !message.to.trim());
+    status(editStatus, missing ? 'Add a To address to any message without one, or enter a shared To address above.' : '');
+    setBusy(busy);
   }
 
   loadForm.addEventListener('submit', event => {
     event.preventDefault();
-    loadDraft({ path: $('#series-path').value.trim() });
+    run(editStatus, 'Reading local patches…', () => loadDraft($('#series-path').value.trim()));
   });
-  $('#load-demo-series').addEventListener('click', () => loadDraft({}));
+  $('#browse-series').addEventListener('click', () => openFolders('Import this folder', loadDraft, $('#series-path').value.trim()));
+  $('#load-demo-series').addEventListener('click', () => run(editStatus, 'Loading sample patches…', () => loadDraft()));
+  $('#series-connect').addEventListener('click', connectTransport);
+  for (const field of ['to', 'cc']) {
+    $(`#series-signoff-${field}`).addEventListener('click', () => {
+      const common = $(`#series-${field}`);
+      common.value = applyRecipients(common.value, $('#series-signoffs').value);
+      common.focus();
+    });
+  }
 
   selector.addEventListener('change', () => showMessage(Number(selector.value)));
   for (const field of draftFields) {
@@ -105,7 +123,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
 
   editForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (!draft || attempted) return;
+    if (!draft || attempted || !ready) return;
     run(editStatus, 'Preparing the outgoing messages…', async () => {
       const allTo = $('#series-to').value, allCc = $('#series-cc').value;
       const messages = draft.messages.map(({ to, cc, subject, body }) => ({
@@ -114,7 +132,7 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
       preview = await api('/api/patch-series/preview', {
         method: 'POST', body: JSON.stringify({ id: draft.id, messages })
       });
-      renderPreview(preview.messages);
+      renderPreview(preview);
       send.textContent = demo ? 'Send series in demo' : `Send ${preview.messages.length === 1 ? 'message' : 'series'} through ${transport()}`;
       status(editStatus, '');
       status(sendStatus, '');
@@ -170,27 +188,35 @@ export function mountPatchSeries({ api, styledBody, escape, viewDemoSent }) {
     button.addEventListener('click', () => previewDialog.close());
   }
   return {
-    open(demoMode, gitMode = false) {
-      if (dialog.open) return;
-      if (demo !== demoMode || git !== gitMode) {
-        demo = demoMode;
-        git = gitMode;
+    update(provider, allowHostFiles) {
+      const wasDemo = demo;
+      demo = provider === 'demo';
+      git = provider === 'git';
+      ready = demo || git || provider === 'b4';
+      hostFiles = allowHostFiles;
+      if (wasDemo !== demo) {
         draft = null;
         preview = null;
         attempted = false;
         editForm.hidden = true;
+        $('#series-path').value = '';
         status(editStatus, '');
-        setBusy(false);
       }
       loadForm.hidden = demo;
+      $('#browse-series').hidden = !hostFiles;
       $('#series-demo-load').hidden = !demo;
-      $('#series-load .muted').hidden = demo || git;
-      $('#patch-series-title').textContent = demo ? 'Draft patches in the demo' : 'Draft patches for ' + transport();
+      $('#series-load .muted').hidden = git;
+      $('#series-connect').hidden = ready;
+      $('#review-series').hidden = !ready;
+      $('#patch-series-title').textContent = demo ? 'Draft patches in the demo' : 'Draft patches';
       $('#series-preview-note').textContent = demo
         ? 'These messages will be saved together in Demo Sent.'
         : git ? 'Git sends these reviewed messages using host-side SMTP authentication. A failed series may have been partially delivered; check before retrying.'
           : 'Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.';
-      dialog.showModal();
+      setBusy(busy);
+    },
+    open() {
+      if (!dialog.open) dialog.showModal();
       editor.refresh();
     }
   };

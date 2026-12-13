@@ -71,6 +71,8 @@ async function refreshStatus() {
   const relay = sendOnly();
   const unlocked = state.status.access === 'unlocked';
   const publicDemo = state.status.access === 'demo-only';
+  patchSeries.update(state.status.provider, state.status.hostFiles);
+  $('#patch-series-button').textContent = state.status.hostFiles && !demo ? 'draft patches' : 'send patches';
   for (const id of ['#folders', '#search-form', '#compose-bcc-field', '#save-draft']) $(id).hidden = relay;
   renderLists();
   $('#mailbox-index').hidden = relay || state.thread?.source === 'lore';
@@ -336,13 +338,13 @@ function downloadText(name, text) {
 
 const openFolders = mountFolders({ api });
 const patchSeries = mountPatchSeries({
-  api, styledBody, escape,
+  api, styledBody, escape, openFolders, connectTransport: showMailSettings,
   viewDemoSent: () => $('[data-folder="sent"]').click()
 });
 on('#patch-series-button', 'click', async () => {
   await initialStatus;
   const demo = state.status.provider === 'demo';
-  if (demo || sendOnly()) patchSeries.open(demo, state.status.provider === 'git');
+  if (demo || sendOnly() || state.status.hostFiles) patchSeries.open();
   else showMailSettings();
 });
 

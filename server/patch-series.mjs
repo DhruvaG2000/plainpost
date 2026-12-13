@@ -124,6 +124,24 @@ export async function loadPatchSeries(value) {
   }
 }
 
+export function signoffAddresses(messages) {
+  const candidates = new Map();
+  for (const { body } of messages) {
+    const intro = body.split(/^---$|^diff --git |^--- .+\n\+\+\+ /m, 1)[0];
+    for (const [, value] of intro.matchAll(/^Signed-off-by:[ \t]*(.+)$/gim)) {
+      try {
+        const [address, ...others] = addresses(value);
+        if (address && !others.length && !candidates.has(address.email.toLowerCase())) {
+          candidates.set(address.email.toLowerCase(), address.email);
+        }
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+      }
+    }
+  }
+  return [...candidates.values()];
+}
+
 export function buildPatchSeries(sources, edits, from) {
   if (!Array.isArray(edits) || edits.length !== sources.length) throw new AppError('Review every message in the loaded series.');
   const fromEmail = addresses(from)[0].email.toLowerCase();

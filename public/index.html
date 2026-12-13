@@ -122,10 +122,10 @@
     </form>
   </dialog>
   <dialog id="patch-series-dialog" class="compose-dialog" aria-labelledby="patch-series-title">
-    <div class="dialog-heading"><h2 id="patch-series-title">Draft patches for b4 relay</h2><button type="button" id="close-patch-series" aria-label="Close patch drafts">×</button></div>
+    <div class="dialog-heading"><h2 id="patch-series-title">Draft patches</h2><button type="button" id="close-patch-series" aria-label="Close patch drafts">×</button></div>
     <form id="series-load">
       <label for="series-path">Patch file or series directory on the Plainpost host</label>
-      <div class="series-path"><input id="series-path" required autocomplete="off" placeholder="/home/you/linux/outgoing"><button type="submit">Load patches</button></div>
+      <div class="series-path"><input id="series-path" required autocomplete="off" placeholder="/home/you/linux/outgoing"><button type="button" id="browse-series" hidden>Browse</button><button type="submit">Load patches</button></div>
       <p class="muted">For the kernel.org relay, load a directory exported by <code>b4 send -o DIR</code>.</p>
     </form>
     <div id="series-demo-load" hidden>
@@ -134,27 +134,34 @@
     </div>
     <form id="series-edit" hidden>
       <fieldset>
-        <legend>Add recipients to every message</legend>
+        <legend>Series-wide recipients</legend>
         <div class="compose-fields">
           <label>To<input id="series-to" autocomplete="off" placeholder="list@vger.kernel.org"></label>
           <label>Cc<input id="series-cc" autocomplete="off"></label>
         </div>
+        <div id="series-signoff-tools" class="compose-tools" hidden>
+          <label>Signed-off-by suggestions <select id="series-signoffs"></select></label>
+          <button type="button" id="series-signoff-to">Add to To</button>
+          <button type="button" id="series-signoff-cc">Add to Cc</button>
+        </div>
       </fieldset>
       <div class="compose-tools"><label>Message <select id="series-message"></select></label><span id="series-source" class="muted"></span></div>
       <div class="compose-fields">
-        <label>To<input id="series-message-to" autocomplete="off"></label>
-        <label>Cc<input id="series-message-cc" autocomplete="off"></label>
+        <label>Message To<input id="series-message-to" autocomplete="off"></label>
+        <label>Message Cc<input id="series-message-cc" autocomplete="off"></label>
         <label>Subject<input id="series-message-subject" required></label>
       </div>
       <div class="compose-tools"><label>Highlighting <select id="series-highlight"><option value="auto">Auto</option><option value="plain">Plain text</option><option value="diff">Diff</option><option value="c">C</option><option value="python">Python</option></select></label><label><input type="checkbox" id="series-vim"> Vim keys</label><span id="series-vim-status" aria-live="polite"></span></div>
       <label class="sr-only" for="series-body">Patch message body</label><textarea id="series-body" wrap="off" spellcheck="false"></textarea>
-      <div class="dialog-actions"><button type="submit" class="primary-button">Review patches</button></div>
+      <div class="dialog-actions"><button type="button" id="series-connect">Connect a send transport</button><button type="submit" id="review-series" class="primary-button">Review patches</button></div>
     </form>
     <p id="series-edit-status" class="series-status" role="status"></p>
   </dialog>
   <dialog id="series-preview-dialog" class="compose-dialog" aria-labelledby="series-preview-title">
     <div class="dialog-heading"><h2 id="series-preview-title">Review relay submission</h2><button type="button" id="close-series-preview" aria-label="Back to editing patches">×</button></div>
     <p id="series-preview-note" class="muted">Plainpost signs these messages after confirmation. The relay may rewrite the From header for delivery.</p>
+    <h3>Recipients on every message</h3>
+    <pre id="series-common-recipients" class="series-headers"></pre>
     <div id="series-preview"></div>
     <p id="series-send-status" class="series-status" role="status"></p>
     <div class="dialog-actions"><button type="button" id="back-to-patches" autofocus>Keep editing</button><button type="button" id="confirm-series" class="primary-button">Send through b4 relay</button></div>
