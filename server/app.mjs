@@ -14,12 +14,13 @@ import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES } from './patch-ser
 import { sendViaB4Relay } from './b4-relay.mjs';
 import { checkPassword } from './access.mjs';
 import { sendViaGit } from './git-send-email.mjs';
+import { browseDirectories, saveLoreThread } from './host-files.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const require = createRequire(import.meta.url);
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html']],
-  ...['app', 'compose', 'editor', 'lists', 'patch-series', 'threading'].map(name => [`/${name}.js`, [name + '.js', 'text/javascript']]),
+  ...['app', 'compose', 'editor', 'folders', 'lists', 'patch-series', 'threading'].map(name => [`/${name}.js`, [name + '.js', 'text/javascript']]),
   ['/style.css', ['style.css', 'text/css']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']]
 ].map(([path, [file, mime]]) => [path, [join(publicDir, file), mime]]));
@@ -108,6 +109,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
       if (session?.expiresAt < Date.now()) { discardSession(sessionId); session = undefined; }
       for (const [id, expires] of unlocks) if (expires <= Date.now()) unlocks.delete(id);
       const unlocked = isUnlocked(sessionId, session);
+      const hostFiles = process.platform === 'linux' && !config.demoOnly && config.hostFiles === true && req.socket.remoteAddress === '127.0.0.1';
       if (path.startsWith('/api/') && req.headers['sec-fetch-site'] === 'cross-site') throw new AppError('Cross-site requests are blocked.', 403);
       if (req.method !== 'GET') {
         if (req.headers.origin !== origin.origin || !equal(req.headers['x-csrf-token'], session?.csrf)) throw new AppError('Session check failed. Refresh the page and try again.', 403);
@@ -117,7 +119,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         if (!unlocked) {
           const demo = session.provider === 'demo';
           const access = config.demoOnly ? 'demo-only' : config.passwordVerifier ? 'locked' : 'setup';
-          return json(res, { access, connected: demo, provider: demo ? 'demo' : 'anonymous', email: demo ? session.email : '', from: demo ? session.email : '', csrf: session.csrf, configured: false, mail: publicMailConfig({ configured: false, path: '' }), b4Relay: false, gitSendEmail: false, appUrl: config.appUrl });
+          return json(res, { access, hostFiles, connected: demo, provider: demo ? 'demo' : 'anonymous', email: demo ? session.email : '', from: demo ? session.email : '', csrf: session.csrf, configured: false, mail: publicMailConfig({ configured: false, path: '' }), b4Relay: false, gitSendEmail: false, appUrl: config.appUrl });
         }
         const mail = await mailConfigLoader();
         let active = true;
@@ -125,7 +127,7 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         if (session.provider === 'b4') active = config.b4Relay?.email === session.email;
         if (session.provider === 'git') active = config.gitSendEmail?.email === session.email;
         const from = session.provider === 'git' ? config.gitSendEmail?.from : session.provider === 'b4' ? config.b4Relay?.from : session.provider === 'imap' ? mail.from : session.email;
-        return json(res, { access: 'unlocked', connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, gitSendEmail: !!config.gitSendEmail, appUrl: config.appUrl });
+        return json(res, { access: 'unlocked', hostFiles, connected: session.provider !== 'anonymous' && active, provider: active ? session.provider : 'anonymous', email: active ? session.email : '', from: active ? from : '', csrf: session.csrf, configured: !!(config.clientId && config.clientSecret), mail: publicMailConfig(mail), b4Relay: !!config.b4Relay, gitSendEmail: !!config.gitSendEmail, appUrl: config.appUrl });
       }
       if (path === '/api/unlock' && req.method === 'POST') {
         if (config.demoOnly || !config.passwordVerifier) throw new AppError('Password access is unavailable on this listener.', 403);
@@ -177,6 +179,11 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         transferArchives(sessionId, result.id);
         return json(res, { ok: true });
       }
+      if (path === '/api/host/directories' && req.method === 'POST') {
+        if (!hostFiles) throw new AppError('Host file access is disabled on this listener.', 403);
+        const input = await body(req, 8192);
+        return json(res, await browseDirectories(input.path));
+      }
       if (path.startsWith('/api/lore/')) {
         if (!session) throw new AppError('Refresh Plainpost before importing a thread.', 401);
         for (const [key, entry] of archives) if (entry.expiresAt < Date.now()) archives.delete(key);
@@ -186,6 +193,15 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
           while (archives.size >= 3) archives.delete(archives.keys().next().value);
           archives.set(`${sessionId}:${entry.thread.id}`, { ...entry, expiresAt: Date.now() + 30 * 60000 });
           return json(res, entry.thread);
+        }
+        const save = path.match(/^\/api\/lore\/threads\/([^/]+)\/save$/);
+        if (save && req.method === 'POST') {
+          if (!hostFiles) throw new AppError('Host file access is disabled on this listener.', 403);
+          const input = await body(req, 8192);
+          const entry = archives.get(`${sessionId}:${safeId(save[1])}`);
+          if (!entry) throw new AppError('Archive download expired. Fetch the lore link again.', 404);
+          if (vault.data.sessions[sessionId] !== session) throw new AppError('Session changed. Refresh Plainpost and try again.', 409);
+          return json(res, await saveLoreThread(input.path, entry));
         }
         const match = path.match(/^\/api\/lore\/threads\/([^/]+)\/(mbox|messages\/([^/]+)\/raw)$/);
         if (match && req.method === 'GET') {

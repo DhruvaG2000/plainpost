@@ -32,6 +32,7 @@ const vault = await new Vault(resolve(root, process.env.DATA_DIR || 'data')).ini
 const config = {
   appUrl, clientId: process.env.GOOGLE_CLIENT_ID || '', clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
   b4Relay: loadB4RelayConfig(process.env), gitSendEmail: await loadGitSendEmailConfig(process.env),
+  hostFiles: process.env.PLAINPOST_HOST_FILES === '1',
   passwordVerifier: await loadPasswordVerifier(vault.dir)
 };
 const privateServer = await createApp(config, vault);

@@ -28,6 +28,10 @@ dialog{color:#111;background:#fff;border:1px solid #777;padding:20px;max-width:m
 
 .series-path { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .series-path input { flex: 1 1 240px; }
+#folder-dialog { width: 620px; }
+#folder-list { padding-left: 24px; max-height: 35vh; overflow: auto; }
+#folder-list button, #folder-result { overflow-wrap: anywhere; }
+#folder-notes { white-space: pre-wrap; }
 #series-load { margin-top: 12px; }
 #series-edit fieldset { margin: 0; padding: 0 8px; border: 1px solid #bbb; }
 #series-edit fieldset .compose-fields { padding: 2px 0; }

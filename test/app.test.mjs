@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { once } from 'node:events';
@@ -135,6 +136,69 @@ test('Git send-only gates private access, preserves lore, deduplicates replies a
   assert.equal((await f.status()).connected, false);
   assert.equal((await post('/api/send', { ...input, sendKey: 'git-send-only-reply-2' })).status, 401);
   assert.equal(sent.length, 1);
+});
+
+test('anonymous lore export selects the linked worktree, preserves the thread, and never overwrites', { skip: process.platform !== 'linux' }, async t => {
+  const patch = 'From: Author <author@example.org>\nDate: Sun, 13 Dec 2026 08:00:00 +0000\nMessage-ID: <root@example.org>\nSubject: [PATCH] test: add a file\n\nAdd a file.\n\nSigned-off-by: Author <author@example.org>\n---\n f | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 f\n\ndiff --git a/f b/f\nnew file mode 100644\nindex 0000000..ce01362\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+hello\n';
+  const reply = 'From: Reviewer <reviewer@example.org>\nDate: Sun, 13 Dec 2026 09:00:00 +0000\nMessage-ID: <review@example.org>\nIn-Reply-To: <root@example.org>\nSubject: Re: [PATCH] test: add a file\n\nReviewed-by: Reviewer <reviewer@example.org>\n';
+  const archive = toMbox([patch, reply]);
+  const f = await fixture(t, { config: { hostFiles: true }, fetcher: async url => new Response(gzipSync(url.includes('incomplete') ?
+    toMbox([patch.replace('[PATCH]', '[PATCH 1/2]').replace('root@', 'incomplete@')]) : archive)) });
+  const repo = join(f.dir, 'repo'), worktree = join(f.dir, 'work tree'), subdir = join(worktree, 'nested');
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.org'];
+  git('init', '-q', repo);
+  git('-C', repo, ...identity, 'commit', '-q', '--allow-empty', '-m', 'base');
+  git('-C', repo, 'worktree', 'add', '-q', '--detach', worktree);
+  await mkdir(subdir);
+
+  const post = (route, body, headers) => f.request(route, { method: 'POST', body, headers });
+  const browse = '/api/host/directories';
+  assert.equal((await f.status()).hostFiles, true);
+  assert.equal((await post(browse, { path: f.dir }, { 'X-CSRF-Token': '' })).status, 403);
+  assert.equal((await post(browse, { path: 'relative' })).status, 400);
+  const folders = await (await post(browse, { path: f.dir })).json();
+  assert.ok(folders.directories.some(item => item.path === worktree));
+  const importThread = async id => (await post('/api/lore/import', { url: `https://lore.kernel.org/all/${id}@example.org/` })).json();
+  const thread = await importThread('root');
+  const save = `/api/lore/threads/${thread.id}/save`;
+  assert.equal((await post(save, { path: f.dir })).status, 400);
+  await symlink(f.dir, join(worktree, 'patches'));
+  assert.equal((await post(save, { path: subdir })).status, 400);
+  await rm(join(worktree, 'patches'));
+  await mkdir(join(worktree, 'patches'));
+  await symlink(f.dir, join(worktree, 'patches/PATCH-test-add-a-file'));
+  assert.equal((await post(save, { path: subdir })).status, 409);
+  await rm(join(worktree, 'patches/PATCH-test-add-a-file'));
+  const before = git('-C', worktree, 'rev-parse', 'HEAD');
+  const responses = await Promise.all([post(save, { path: subdir }), post(save, { path: subdir })]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  const saved = await responses.find(r => r.ok).json();
+  assert.equal(saved.checkout, worktree);
+  assert.equal(saved.archive, 'patches/PATCH-test-add-a-file/thread.mbox');
+  assert.deepEqual(await readFile(join(worktree, saved.archive)), archive);
+  assert.equal(git('-C', worktree, 'rev-parse', 'HEAD'), before);
+  assert.equal(git('-C', worktree, 'status', '--porcelain', '--untracked-files=no'), '');
+  if (process.env.PLAINPOST_TEST_B4 === '1' || saved.command) {
+    assert.equal(saved.command, 'git am patches/PATCH-test-add-a-file/series.mbx', saved.warning + '\n' + saved.notes);
+    git('-C', worktree, ...identity, 'am', saved.command.slice('git am '.length));
+    assert.equal(await readFile(join(worktree, 'f'), 'utf8'), 'hello\n');
+  } else assert.match(saved.warning, /b4/);
+  const incomplete = await importThread('incomplete');
+  const result = await (await post(`/api/lore/threads/${incomplete.id}/save`, { path: subdir })).json();
+  assert.match(result.warning, /b4/);
+  assert.equal(result.command, undefined);
+  assert.match(await readFile(join(worktree, result.archive), 'utf8'), /\[PATCH 1\/2\]/);
+});
+
+test('host folder access is opt-in and unavailable on the public demo listener', async t => {
+  for (const config of [{}, { hostFiles: true, demoOnly: true }]) {
+    const f = await fixture(t, { config });
+    assert.equal((await f.status()).hostFiles, false);
+    for (const path of ['/api/host/directories', '/api/lore/threads/placeholder/save']) {
+      assert.equal((await f.request(path, { method: 'POST', body: { path: f.dir } })).status, 403);
+    }
+  }
 });
 
 test('Git patch series sends only the reviewed snapshot and retains uncertain failures without retries', async t => {

@@ -96,6 +96,22 @@
       <div class="dialog-actions"><button class="primary-button" type="submit">Save list</button></div>
     </form>
   </dialog>
+  <dialog id="folder-dialog" class="list-dialog" aria-labelledby="folder-title">
+    <div class="dialog-heading"><h2 id="folder-title">Browse host folders</h2><button type="button" data-close="folder-dialog" aria-label="Close folder browser">×</button></div>
+    <p class="muted">These folders are on the machine running Plainpost.</p>
+    <form id="folder-form">
+      <label for="folder-path">Directory path</label>
+      <div class="series-path"><input id="folder-path" autocomplete="off" placeholder="/home/you/linux"><button id="folder-go" type="submit">Open</button></div>
+    </form>
+    <div class="dialog-actions"><button type="button" id="folder-parent">Parent folder</button><button type="button" id="select-folder" class="primary-button">Use this folder</button></div>
+    <ul id="folder-list" aria-label="Subfolders"></ul>
+    <p id="folder-status" class="series-status" role="status"></p>
+    <div id="folder-result" hidden>
+      <p id="folder-saved"></p>
+      <p id="folder-apply" hidden>To apply later, run from the checkout (locally or over SSH):<br><code id="folder-command"></code></p>
+      <pre id="folder-notes" hidden></pre>
+    </div>
+  </dialog>
   <dialog id="compose-dialog" class="compose-dialog">
     <form id="compose-form">
       <div class="composer-heading"><div><span class="tiny-led"></span><strong id="compose-title">New message</strong><span class="composer-format">text/plain</span></div><button id="close-compose" type="button" aria-label="Close composer">×</button></div>

@@ -23,7 +23,7 @@ Use `npm start`, `npm run dev`, and `npm test` to serve, develop, and test. The 
 
 ## Unlock private mail
 
-Demo and public lore work immediately. Live sending, Gmail, and local patch paths require a Plainpost password. Set it in a terminal on the Plainpost host as the user running the app:
+Demo and public lore work immediately. Live sending and Gmail require a Plainpost password. Set it in a terminal on the Plainpost host as the user running the app:
 
 ```sh
 npm run password:set
@@ -257,6 +257,8 @@ Plainpost stores a salted scrypt verifier in the owner-only data directory. The 
 Send attempts with the same key are deduplicated for 24 hours within the running server. Google mutations are never automatically retried after an uncertain failure. If sending reports an error, inspect Sent mail before making another attempt, especially after restarting the server. This is not an exactly-once delivery guarantee across crashes.
 
 Gmail and lore access need an internet connection. There is no offline mailbox synchronization. The private listener binds to loopback. Use an SSH tunnel for private access on a board. Use a trusted browser and OS account. The app password file and token vault key remain readable by that service account and by administrators.
+
+On Linux or WSL, set `PLAINPOST_HOST_FILES=1` in `.env` and restart to enable login-free host-folder access on the private listener. Only enable it where local users or SSH tunnel users may access files as the Plainpost service account. In the lore reader, choose **Save to checkout** and browse to any directory inside the desired Git worktree. Plainpost saves the full thread under `patches/<subject>/thread.mbox` at the worktree root. If a version of `b4` with `--offline-mode` is on the service's `PATH`, Plainpost also tries to prepare `series.mbx` from that thread. Review the result and use the displayed `git am` command from the checkout when ready. If the folder already exists, Plainpost leaves it intact; if b4 cannot prepare a complete series, the raw mailbox remains.
 
 To publish public lore and the demo mailbox, set `PLAINPOST_DEMO_ORIGIN` and `PLAINPOST_DEMO_PORT` to configure a second loopback listener. Reverse proxy that port only, keeping the incoming Host and Origin aligned with the configured demo origin. A proxy that explicitly normalizes both headers can use that normalized origin. The demo listener uses in-memory sessions and has no mailbox, relay, or host patch-file access.
 

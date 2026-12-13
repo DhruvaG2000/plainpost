@@ -3,6 +3,7 @@ import { mountComposer } from './editor.js';
 import { archiveUrl, isLoreMessageUrl, restoreLists, sameArchive } from './lists.js';
 import { extractPatch, replyFields, insertSignoff } from './compose.js';
 import { threadTree } from './threading.js';
+import { mountFolders } from './folders.js';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
@@ -309,7 +310,8 @@ function renderReader(reveal = true) {
   const treeRows = state.flat ? [...rows.filter(r => r.node.message)].sort((a, b) => a.node.message.date - b.node.message.date) : rows;
   const link = (m, label) => `<a href="#message=${encodeURIComponent(m.id)}" data-message-id="${escape(m.id)}">${escape(label)}</a>`;
   const navigation = `<div class="message-navigation">${index > 0 ? link(ordered[index - 1], 'prev') : '<span>prev</span>'} / ${index < ordered.length - 1 ? link(ordered[index + 1], 'next') : '<span>next</span>'} / ${parent ? link(parent.message, 'parent') : '<span>root</span>'}<span class="current-info">[${index + 1}/${ordered.length}]</span></div>`;
-  $('#reader').innerHTML = `<div class="reader-toolbar">${archive ? `<a href="${escape(thread.sourceUrl)}" target="_blank" rel="noopener noreferrer">view on lore</a><span>Public archive</span>` : `<button data-reader-action="archive" title="Archive (a)">archive</button><button data-reader-action="unread" title="Mark unread (u)">mark unread</button><button data-reader-action="star" title="Star (s)">${summary?.starred ? 'unstar' : 'star'}</button>${state.folder === 'trash' ? '<button data-reader-action="restore">restore</button>' : '<button data-reader-action="trash" title="Trash (d)">trash</button>'}`}<span class="toolbar-spacer"></span><a href="${archivePath(thread)}/mbox" download>download thread mbox</a></div><div class="reader-header"><h2>${escape(first.subject)}</h2><p>${escape(listName(first.listId) || (archive ? 'lore.kernel.org/all' : 'mailbox'))} · ${thread.messages.length} messages · select a reply below to read it</p></div><section class="thread-overview" aria-label="Thread overview"><div class="thread-overview-heading"><strong>Thread overview:</strong><span>${thread.messages.length} messages</span><button data-thread-view="nested" aria-pressed="${!state.flat}">nested</button> / <button data-thread-view="flat" aria-pressed="${state.flat}">flat</button></div><pre class="thread-tree">${treeRows.map(row => {
+  const saveThread = archive && state.status.hostFiles ? '<button type="button" data-save-checkout>Save to checkout</button>' : '';
+  $('#reader').innerHTML = `<div class="reader-toolbar">${archive ? `<a href="${escape(thread.sourceUrl)}" target="_blank" rel="noopener noreferrer">view on lore</a><span>Public archive</span>` : `<button data-reader-action="archive" title="Archive (a)">archive</button><button data-reader-action="unread" title="Mark unread (u)">mark unread</button><button data-reader-action="star" title="Star (s)">${summary?.starred ? 'unstar' : 'star'}</button>${state.folder === 'trash' ? '<button data-reader-action="restore">restore</button>' : '<button data-reader-action="trash" title="Trash (d)">trash</button>'}`}<span class="toolbar-spacer"></span>${saveThread}<a href="${archivePath(thread)}/mbox" download>download thread mbox</a></div><div class="reader-header"><h2>${escape(first.subject)}</h2><p>${escape(listName(first.listId) || (archive ? 'lore.kernel.org/all' : 'mailbox'))} · ${thread.messages.length} messages · select a reply below to read it</p></div><section class="thread-overview" aria-label="Thread overview"><div class="thread-overview-heading"><strong>Thread overview:</strong><span>${thread.messages.length} messages</span><button data-thread-view="nested" aria-pressed="${!state.flat}">nested</button> / <button data-thread-view="flat" aria-pressed="${state.flat}">flat</button></div><pre class="thread-tree">${treeRows.map(row => {
     const m = row.node.message, prefix = state.flat ? '' : row.prefix + (row.depth ? (row.last ? '\\-' : '|-') : '');
     if (!m) return `<span class="tree-row tree-missing">${escape(prefix)}[missing parent ${escape(row.node.key)}]</span>`;
     return `<span class="tree-row${m.id === message.id ? ' current' : ''}">${escape(prefix)}<span class="tree-date">${escape(new Date(m.date).toISOString().replace('T', ' ').slice(0, 16))}</span> ${link(m, m.subject || '(no subject)')} <span class="tree-author">${escape(nameOf(m.from))}</span>${m.id === message.id ? ' [this message]' : ''}</span>`;
@@ -332,6 +334,7 @@ function downloadText(name, text) {
   const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const openFolders = mountFolders({ api });
 const patchSeries = mountPatchSeries({
   api, styledBody, escape,
   viewDemoSent: () => $('[data-folder="sent"]').click()
@@ -543,6 +546,11 @@ on('#next-page', 'click', async () => { if (!state.nextPage || state.loading) re
 on('#previous-page', 'click', async () => { if (!state.page || state.loading) return; --state.page; await loadMailbox(false); });
 on('#thread-list', 'click', event => { const row = event.target.closest('[data-thread-id]'); if (row) return selectThread(row.dataset.threadId); });
 on('#reader', 'click', event => {
+  if (event.target.closest('[data-save-checkout]')) {
+    const endpoint = `${archivePath(state.thread)}/save`;
+    openFolders('Save to this checkout', path => api(endpoint, { method: 'POST', body: JSON.stringify({ path }) }));
+    return;
+  }
   const messageLink = event.target.closest('[data-message-id]');
   if (messageLink) { event.preventDefault(); showMessage(messageLink.dataset.messageId); return; }
   const view = event.target.closest('[data-thread-view]');

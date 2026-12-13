@@ -12,6 +12,7 @@ const gitEnvelope = /^From [a-f0-9]{40,64} Mon Sep 17 00:00:00 2001\r?\n/;
 const gitEnvelopes = new RegExp(gitEnvelope.source, 'gm');
 const patchBody = /^diff --git |^--- .+\n\+\+\+ /m;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+export const hasPatch = body => patchBody.test(body);
 
 async function readPatch(path, remaining) {
   // Nonblocking open prevents a supplied FIFO from stalling the local server.
@@ -36,7 +37,7 @@ async function readPatch(path, remaining) {
   }
 }
 
-function seriesSequence(subject) {
+export function seriesSequence(subject) {
   const order = subject.match(/^((?:\[[^\]\n]+\]\s*)*?\[[^\]\n]*?)\b(\d+)\/(\d+)\s*\]/);
   return order ? { number: Number(order[2]), total: Number(order[3]), prefix: order[1].trim() } : null;
 }
@@ -51,7 +52,7 @@ function parsePatch(source, filename) {
   });
   const get = name => headerValue(headers, name);
   const subject = decodeWords(get('subject'));
-  if (!subject && patchBody.test(normalized)) {
+  if (!subject && hasPatch(normalized)) {
     return { subject: '[PATCH] ' + basename(filename, extname(filename)), body: normalized, to: '', cc: '', author: '', filename };
   }
   if (!subject || boundary < 0) throw new AppError('Patch email is missing its Subject header or body.');
@@ -60,7 +61,7 @@ function parsePatch(source, filename) {
   if (mime.attachments.length || mime.bodies.length !== 1) throw new AppError('Use a single inline text/plain patch or cover letter.');
   const body = mime.bodies[0].replace(/\r\n|\r/g, '\n');
   const sequence = seriesSequence(subject);
-  if (!patchBody.test(body) && sequence?.number !== 0) throw new AppError('No inline diff found in the patch email.');
+  if (!hasPatch(body) && sequence?.number !== 0) throw new AppError('No inline diff found in the patch email.');
   const tracking = ['X-B4-Tracking', 'X-Change-ID'].flatMap(name => get(name) ? [{ name, value: get(name) }] : []);
   return { subject, body, to: get('to'), cc: get('cc'), author: get('from'), filename, sequence, tracking,
     messageId: get('message-id'), inReplyTo: get('in-reply-to'), references: get('references') };
@@ -138,7 +139,7 @@ export function buildPatchSeries(sources, edits, from) {
     if (source.sequence && (order?.number !== source.sequence.number || order.total !== source.sequence.total)) {
       throw new AppError(`Keep the series number in the subject of message ${i + 1}.`);
     }
-    if (source.sequence?.number !== 0 && !patchBody.test(edit.body)) throw new AppError(`Message ${i + 1} is missing its inline diff.`);
+    if (source.sequence?.number !== 0 && !hasPatch(edit.body)) throw new AppError(`Message ${i + 1} is missing its inline diff.`);
     const root = rows[0]?.messageId;
     const messageId = source.messageId;
     if (messageId && rows.some(row => row.messageId === messageId)) throw new AppError('Patch emails have duplicate Message-IDs.');
