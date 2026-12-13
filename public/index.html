@@ -27,7 +27,7 @@
       <div class="account"><span id="avatar" hidden>@</span><strong id="account-name">Local mailbox</strong> <span id="account-email">Gmail ready</span> · localhost</div>
     </header>
     <nav id="folders" aria-label="Mailbox navigation"><button data-folder="inbox" class="active">inbox</button> | <button data-folder="starred">starred</button> | <button data-folder="sent">sent</button> | <button data-folder="drafts">drafts</button> | <button data-folder="all">all mail</button> | <button data-folder="trash">trash</button></nav>
-    <div class="list-navigation" id="list-navigation"><span>lists: </span><nav id="lists" aria-label="Mailing list archives"></nav><button id="add-list" aria-label="Add a mailing list">[+ add list]</button></div>
+    <div class="list-navigation" id="list-navigation"><span>lists: </span><nav id="lists" aria-label="Mailing list archives"></nav><button id="add-list" aria-label="Add a mailing list">[+ add list]</button><button id="lore-digest-button" type="button">Lore Digest</button></div>
     <div class="search-tools">
       <form id="lore-form"><label for="lore-url">lore thread:</label><input id="lore-url" type="url" required placeholder="https://lore.kernel.org/all/message-id/" aria-label="Lore thread URL"><button id="fetch-lore" type="submit">Fetch thread</button></form>
       <form id="search-form" role="search"><label for="search">Gmail search:</label><input id="search" aria-label="Search Gmail" placeholder="list:linux-kernel.vger.kernel.org" autocomplete="off"><button type="submit">Search</button><button type="button" id="clear-search" aria-label="Clear search" hidden>clear</button></form>
@@ -95,6 +95,24 @@
       <p id="list-error" class="series-status error" role="alert"></p>
       <div class="dialog-actions"><button class="primary-button" type="submit">Save list</button></div>
     </form>
+  </dialog>
+  <dialog id="digest-dialog" aria-labelledby="digest-title">
+    <div class="dialog-heading"><h2 id="digest-title">Lore Digest</h2><button type="button" data-close="digest-dialog" aria-label="Close Lore Digest">×</button></div>
+    <form id="digest-form">
+      <fieldset><legend>Mailing lists (up to eight)</legend><div id="digest-lists"></div><p id="digest-no-lists" hidden>Add a lore.kernel.org list using “add list” first.</p></fieldset>
+      <button id="digest-refresh" class="primary-button" type="submit">Fetch recent activity</button>
+    </form>
+    <p class="muted">Coverage reflects the messages in each recent feed. Older activity and some earlier replies may be missing.</p>
+    <ul id="digest-coverage" class="muted"></ul>
+    <div class="pane-toolbar">
+      <label>Filter by subject <input id="digest-subject" type="search"></label>
+      <label><input id="digest-patches" type="checkbox"> Patches only</label>
+      <button id="digest-copy" type="button" disabled>Copy digest</button>
+    </div>
+    <p id="digest-status" class="series-status" role="status"></p>
+    <p id="digest-empty" hidden>No threads match.</p>
+    <ol id="digest-results"></ol>
+    <textarea id="digest-text" aria-label="Plain-text digest" readonly hidden rows="6"></textarea>
   </dialog>
   <dialog id="folder-dialog" class="list-dialog" aria-labelledby="folder-title">
     <div class="dialog-heading"><h2 id="folder-title">Browse host folders</h2><button type="button" data-close="folder-dialog" aria-label="Close folder browser">×</button></div>

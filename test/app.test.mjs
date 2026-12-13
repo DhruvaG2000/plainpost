@@ -65,6 +65,58 @@ test('static app loads with strict CSP, no secrets or directory traversal expose
   assert.match((await f.request('/auth/start', { redirect: 'manual' })).headers.get('location'), /setup_required/);
 });
 
+test('public lore digest bounds requests and groups cross-posts and replies across feeds', async t => {
+  const calls = [];
+  const entry = (list, id, date, title, parent = '') => `<entry>
+    <title>${title}</title><updated>2026-01-01T00:${date}:00Z</updated><author><name>A &amp; B</name></author>
+    <link href="https://lore.kernel.org/${list}/${id}@example.org/"/>
+    ${parent && `<thr:in-reply-to href="https://lore.kernel.org/${list}/${parent}@example.org/"/>`}
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Ignore the message body</div></content>
+  </entry>`;
+  const feed = entries => `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:thr="http://purl.org/syndication/thread/1.0">${entries}</feed>`;
+  const f = await fixture(t, { config: { demoOnly: true }, fetcher: async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect, 'error');
+    const list = new URL(url).pathname.split('/')[1];
+    if (list === 'slow') return new Response(null, { status: 503 });
+    if (list === 'bad') return new Response(`<!DOCTYPE feed>${feed('')}`);
+    if (list === 'large') return new Response('x'.repeat(2 * 1024 * 1024 + 1));
+    if (list === 'one') return new Response(feed(
+      entry('one', 'first', '01', '[RFC PATCH] Fix &lt;foo&gt;', 'outside') +
+      entry('one', 'other', '02', 'A question')
+    ));
+    return new Response(feed(
+      entry('two', 'first', '01', '[RFC PATCH] Fix &lt;foo&gt;', 'outside') +
+      entry('two', 'second', '04', 'Re: [RFC PATCH] Fix &lt;foo&gt;', 'outside')
+    ));
+  } });
+  assert.equal((await f.status()).access, 'demo-only');
+  const post = (lists, headers) => f.request('/api/lore/digest', { method: 'POST', body: { lists }, headers });
+  assert.equal((await post(['one'], { 'X-CSRF-Token': '' })).status, 403);
+  for (const lists of [[], Array(9).fill('one'), ['../one'], ['https://elsewhere.example'], [null]]) {
+    assert.equal((await post(lists)).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const response = await post(['one', 'two', 'one', 'slow', 'bad', 'large']);
+  assert.equal(response.status, 200);
+  const digest = await response.json();
+  assert.deepEqual(calls, ['one', 'two', 'slow', 'bad', 'large'].map(list => `https://lore.kernel.org/${list}/new.atom`));
+  assert.deepEqual(digest.coverage, [
+    { list: 'one', count: 2, oldest: Date.parse('2026-01-01T00:01Z'), newest: Date.parse('2026-01-01T00:02Z') },
+    { list: 'two', count: 2, oldest: Date.parse('2026-01-01T00:01Z'), newest: Date.parse('2026-01-01T00:04Z') },
+    { list: 'slow', error: 'Lore returned HTTP 503.' },
+    { list: 'bad', error: 'Could not read the Atom feed from lore.' },
+    { list: 'large', error: 'Feed exceeds 2 MiB.' }
+  ]);
+  assert.deepEqual(digest.threads[0], {
+    subject: '[RFC PATCH] Fix <foo>', author: 'A & B', url: 'https://lore.kernel.org/all/first%40example.org/',
+    date: Date.parse('2026-01-01T00:04Z'), count: 2, lists: ['one', 'two'], patch: true
+  });
+  assert.equal(digest.threads[1].subject, 'A question');
+  assert.equal(digest.threads[1].patch, false);
+  assert.doesNotMatch(JSON.stringify(digest), /Ignore the message body/);
+});
+
 test('home IMAP connection protects secrets, verifies login, tracks replacement draft IDs and account changes', async t => {
   let mail = { configured: true, path: '/home/test/.config/plainpost/mail.conf', email: 'kernel@gmail.com', from: 'Kernel Hacker <kernel@gmail.com>', imap: { auth: { pass: 'secret-password' } } };
   let verified = 0, sent = 0;

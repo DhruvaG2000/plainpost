@@ -32,6 +32,13 @@ dialog{color:#111;background:#fff;border:1px solid #777;padding:20px;max-width:m
 #folder-list { padding-left: 24px; max-height: 35vh; overflow: auto; }
 #folder-list button, #folder-result { overflow-wrap: anywhere; }
 #folder-notes { white-space: pre-wrap; }
+#digest-dialog { width: 720px; overflow-wrap: anywhere; }
+#digest-form fieldset { margin: 12px 0; }
+#digest-lists { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+#digest-results { padding-left: 24px; }
+#digest-results li { margin-bottom: 8px; }
+#digest-results button { text-align: left; }
+#digest-text { width: 100%; }
 #series-load { margin-top: 12px; }
 #series-edit fieldset { margin: 0; padding: 0 8px; border: 1px solid #bbb; }
 #series-edit fieldset .compose-fields { padding: 2px 0; }

@@ -30,6 +30,14 @@ export function sameArchive(first, second) {
     a.search === b.search && a.hash === b.hash;
 }
 
+export function loreListSlug(value) {
+  try {
+    const url = new URL(value);
+    if (url.origin !== 'https://lore.kernel.org' || url.username || url.password || url.search || url.hash) return '';
+    return /^\/([\w-]{1,80})\/?$/.exec(url.pathname)?.[1] || '';
+  } catch { return ''; }
+}
+
 export function isLoreMessageUrl(value) {
   try {
     const url = new URL(value);

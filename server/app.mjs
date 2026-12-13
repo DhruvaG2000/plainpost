@@ -8,6 +8,7 @@ import { addresses, AppError, buildRawMail, toMbox } from './mail.mjs';
 import { Gmail, GMAIL_SCOPE, exchangeToken, googleRequest } from './gmail.mjs';
 import { DemoMailbox, demoPatchSeries } from './demo.mjs';
 import { fetchLore } from './lore.mjs';
+import { fetchLoreDigest } from './lore-digest.mjs';
 import { loadMailConfig, publicMailConfig } from './mail-config.mjs';
 import { ImapMailbox } from './imap.mjs';
 import { buildPatchSeries, loadPatchSeries, MAX_SERIES_BYTES, signoffAddresses } from './patch-series.mjs';
@@ -20,7 +21,7 @@ const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const require = createRequire(import.meta.url);
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html']],
-  ...['app', 'compose', 'editor', 'folders', 'lists', 'patch-series', 'threading'].map(name => [`/${name}.js`, [name + '.js', 'text/javascript']]),
+  ...['app', 'compose', 'editor', 'folders', 'lists', 'lore-digest', 'patch-series', 'threading'].map(name => [`/${name}.js`, [name + '.js', 'text/javascript']]),
   ['/style.css', ['style.css', 'text/css']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']]
 ].map(([path, [file, mime]]) => [path, [join(publicDir, file), mime]]));
@@ -208,7 +209,11 @@ export async function createApp(config, vault, { fetcher = fetch, mailConfigLoad
         return json(res, createPatchDraft(sessionId, messages));
       }
       if (path.startsWith('/api/lore/')) {
-        if (!session) throw new AppError('Refresh Plainpost before importing a thread.', 401);
+        if (!session) throw new AppError('Refresh Plainpost before using the lore archive.', 401);
+        if (path === '/api/lore/digest' && req.method === 'POST') {
+          const { lists } = await body(req, 4096);
+          return json(res, await fetchLoreDigest(lists, fetcher));
+        }
         for (const [key, entry] of archives) if (entry.expiresAt < Date.now()) archives.delete(key);
         if (path === '/api/lore/import' && req.method === 'POST') {
           const input = await body(req), entry = await fetchLore(input.url, fetcher);

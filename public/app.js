@@ -4,6 +4,7 @@ import { archiveUrl, isLoreMessageUrl, restoreLists, sameArchive } from './lists
 import { extractPatch, replyFields, insertSignoff } from './compose.js';
 import { threadTree } from './threading.js';
 import { mountFolders } from './folders.js';
+import { mountLoreDigest } from './lore-digest.js';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
@@ -337,6 +338,7 @@ function downloadText(name, text) {
 }
 
 const openFolders = mountFolders({ api });
+mountLoreDigest({ api, lists, importLore, escape, on });
 const patchSeries = mountPatchSeries({
   api, styledBody, escape, openFolders, connectTransport: showMailSettings,
   viewDemoSent: () => $('[data-folder="sent"]').click()

@@ -83,6 +83,12 @@ Select a message and choose **Reply** or **Reply all** to compose a plain-text r
 
 Imported threads are read-only public archives, independent of your Gmail mailbox. The server keeps at most three imported threads in a session-scoped memory cache for 30 minutes; refetch the link after a restart or an expired download. Imports require network access and are limited to 8 MiB downloaded, 24 MiB expanded, and 1,000 messages. If lore returns an error or an anti-bot page, Plainpost reports it instead of displaying that page as email.
 
+### Lore Digest
+
+Choose **Lore Digest** next to your saved mailing lists, select up to eight lore lists, and fetch recent activity without logging in. Plainpost groups messages using available reply links and counts cross-posted Message-IDs once. Filter by subject or show only patches, copy the visible digest as plain text, or open a full thread in the reader.
+
+The digest shows the date range and message count returned by each list, plus any fetch errors. Busy lists may cover less than an hour, and missing reply links can split a conversation across rows.
+
 ## Send-only authentication with Git
 
 Read public lore and send replies or patch series **without granting mailbox access**.
@@ -132,11 +138,9 @@ list before starting another attempt, especially after a restart.
 ### Attribution and license compatibility
 
 HackerMail's `hkml send`/`hkml init` inspired delegating sending and authentication
-to Git. HackerMail is GPL-2.0; Plainpost is MIT. This integration is independently
-written against Git's documented CLI: no HackerMail source was copied, translated,
-or bundled, and this change incorporates no GPL code. Git remains a separate
-user-installed program under its own license. Plainpost's MIT license is unchanged;
-copying HackerMail code would require a separate GPL compliance review.
+to Git; `hkml list` and `hkml monitor` inspired Lore Digest. These workflows use
+Git's documented CLI and lore's public Atom feeds. Plainpost is MIT; no GPL-2.0
+HackerMail source was copied, translated, or bundled.
 
 ## Send through a b4 relay
 
